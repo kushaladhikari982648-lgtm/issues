@@ -40,3 +40,4 @@ __pycache__/
 
 /rustgl/target/
 /rustgl/vendor/
+dist/
