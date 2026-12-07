@@ -306,11 +306,11 @@ jobs:
           pattern: OrbitLauncher-direct-*
           path: apks
       - name: Rename, checksum and upload into the draft
-        if: steps.draft.outputs.wanted == 'true'
         run: |
           set -o pipefail
           VERSION=$(sed -n 's/^launcher_version_name=//p' ZalithLauncher/gradle.properties | tr -d '[:space:]')
           export VERSION
+          exec > >(tee "$RUNNER_TEMP/upload.log") 2>&1
           python3 - <<'PY'
           import glob, os, shutil, sys
           version = os.environ['VERSION']
@@ -320,25 +320,45 @@ jobs:
           for arch, name in wanted.items():
               apks = glob.glob('apks/OrbitLauncher-direct-%s/*.apk' % arch)
               if len(apks) != 1:
-                  sys.exit('::error title=Wrong artifact contents::expected one APK for %s, got %s' % (arch, apks))
+                  sys.exit('expected one APK for %s, got %s' % (arch, apks))
               dest = os.path.join('out', name)
               shutil.copyfile(apks[0], dest)
               print('staged', name, os.path.getsize(dest), 'bytes')
           PY
           (cd out && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release upload "$TAG" out/* --clobber
-          # Drop the marker so a later push does not overwrite these files.
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" out/* --clobber; then break; fi
+            echo "upload attempt $attempt failed, retrying"
+            sleep 10
+          done
+          gh release view "$TAG" --json isDraft,assets > after.json
           python3 - <<'PY'
           import json, os, subprocess
           tag = os.environ['TAG']
-          rel = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'body,isDraft']))
-          body = (rel['body'] or '').replace('<!-- upload-pending -->', '').rstrip() + '\n'
+          rel = json.load(open('after.json'))
+          if not rel['isDraft']:
+              raise SystemExit('the release is no longer a draft; refusing to continue')
+          if len(rel['assets']) < 3:
+              raise SystemExit('only %d assets uploaded: %s' % (len(rel['assets']), [a['name'] for a in rel['assets']]))
+          # Drop the marker so a later push does not overwrite these files.
+          view = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'body']))
+          body = (view['body'] or '').replace('<!-- upload-pending -->', '').rstrip() + '\n'
           open('notes.md', 'w').write(body)
           subprocess.check_call(['gh', 'release', 'edit', tag, '--notes-file', 'notes.md'])
           after = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'isDraft,assets']))
           print('still a draft:', after['isDraft'])
           for asset in after['assets']:
               print(asset['name'], asset['size'], asset['browser_download_url'])
+          PY
+      - name: Report upload failure
+        if: failure()
+        run: |
+          python3 - "$RUNNER_TEMP/upload.log" <<'PY'
+          import os, sys
+          path = sys.argv[1]
+          text = open(path, errors='replace').read()[-1500:] if os.path.exists(path) else 'step did not start'
+          one = ' | '.join(l for l in text.splitlines() if l.strip())[-1200:]
+          print('::error title=Draft upload failed::' + one.replace('%', '%25'))
           PY
 
   PublishPreRelease103:
