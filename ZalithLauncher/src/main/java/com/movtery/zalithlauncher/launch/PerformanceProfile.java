@@ -4,86 +4,74 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * JVM options that help frame times, chosen for the hardware instead of one fixed set: the same launcher
- * ships to a 2-3 GB Helio A22 phone and to a 12 GB flagship, and an option that helps one can hurt the other.
+ * The JVM options the launcher adds to every launch, and the frame-limit rules that go with them.
  * Pure policy, independently tested without a device or a particular JVM.
  * <p>
- * Rules (all optional; a user argument with the same option name always wins):
- * - <b>Collector</b>: G1 (the default since Java 9) sizes its regions from the heap, so on a 2 GB allocation
- *   its remembered sets are a large part of the heap and its write barriers cost frames on the small cores of
- *   entry-level chips. Small allocations therefore use Parallel GC, and the thinnest low-end devices Serial GC
- *   (which is also what the client-VM emulation on arm32 selects). 4 GB allocations keep G1.
- * - <b>Pause target</b>: only for G1, which reads it; Parallel/Serial ignore it (so the launcher does not add a
- *   flag that would do nothing, and LowMemoryProfile no longer adds one either).
- * - <b>GC thread count</b>: on 8+ core phones with a moderate heap, half the cores collect while the rest
- *   render, instead of every core stopping for the collector.
- * - <b>Class unloading</b>: the game loads its classes at startup; unloading them again on every concurrent
- *   cycle is work for nothing (Java 9+).
- * - <b>No pre-touch / huge pages</b>: both are left alone. Pre-touching every page turns a slow start into a
- *   long one on small devices, and huge pages are purged for Android by JREUtils.
- * <p>
- * Nothing here changes the saved heap size.
+ * <b>One default set for every device</b> (the same options the launcher has been started with since 1.0.4,
+ * which players report as steadier than G1's region bookkeeping on phones):
+ * <pre>
+ *   -XX:+UseParallelGC -XX:MaxGCPauseMillis=50 -XX:GCTimeRatio=4
+ *   -XX:+UseStringDeduplication -Djava.awt.headless=true -XX:-UseAdaptiveSizePolicy
+ * </pre>
+ * Notes that matter on phones:
+ * <ul>
+ *   <li>Parallel GC has no remembered sets or write barriers, so the collector does not cost frames while
+ *   Minecraft is running; it is also what the arm32 runtimes select anyway.</li>
+ *   <li>{@code MaxGCPauseMillis=50} is honoured by Parallel GC (it is a pause goal, not a G1-only option).</li>
+ *   <li>{@code GCTimeRatio=4} lets the collector use up to 20 % of the time before it grows the heap, which
+ *   avoids the long young pauses of a heap that is grown too late.</li>
+ *   <li>{@code UseStringDeduplication} is only implemented by G1/Shenandoah below Java 18; from Java 18 every
+ *   collector implements it (JDK-8272609), so on older JVMs the flag is only passed together with G1 and it
+ *   is left to {@link LowMemoryProfile}'s Java 18+ rules otherwise.</li>
+ *   <li>{@code -XX:-UseAdaptiveSizePolicy} stops the collector from re-sizing the generations while the game
+ *   runs (Java 8-24); newer JVMs warn once and ignore it, which does not stop the launch.</li>
+ *   <li>{@code -Djava.awt.headless=true} skips AWT/desktop initialisation. A profile that needs AWT (the
+ *   "external display" / Caciocavallo option) sets {@code -Djava.awt.headless=false} itself and that wins.</li>
+ * </ul>
+ * A user argument with the same option name always wins: nothing here overrides a custom value, and none of
+ * it changes the saved heap size.
  */
 public final class PerformanceProfile {
     private PerformanceProfile() {}
 
-    /** Up to this allocation the game heap is small enough that G1 mostly adds bookkeeping. */
-    public static final int SMALL_ALLOCATION_MB = 2048;
-    /** Up to this allocation, on 8+ cores, reserving collector cores leaves the game cores alone. */
-    public static final int MODERATE_ALLOCATION_MB = 4096;
+    /** {@code -XX:+UseStringDeduplication} is available with Parallel/Serial GC from this Java version. */
+    public static final int STRING_DEDUPLICATION_ANY_COLLECTOR_JAVA = 18;
 
     /**
      * @param javaVersion  the selected runtime's major version
      * @param allocationMb the user's heap allocation (Xmx)
-     * @param processors   available cores
-     * @param lowEndMode   the launcher's low-end mode (entry-level detection)
      * @param userArgs     the user's Java arguments, which keep precedence
      * @return extra arguments, in the order they should be appended
      */
-    public static List<String> getJvmArgs(int javaVersion, int allocationMb, int processors, boolean lowEndMode,
-                                          List<String> userArgs) {
+    public static List<String> getJvmArgs(int javaVersion, int allocationMb, List<String> userArgs) {
         List<String> args = new ArrayList<>();
         if (allocationMb <= 0) return args;
         List<String> user = userArgs == null ? new ArrayList<String>() : userArgs;
 
         boolean userPickedCollector = userSet(user, "UseG1GC") || userSet(user, "UseParallelGC")
                 || userSet(user, "UseSerialGC") || userSet(user, "UseShenandoahGC") || userSet(user, "UseZGC");
-        boolean parallelOrSerial = false;
-        if (!userPickedCollector) {
-            if (javaVersion < 9 || allocationMb <= SMALL_ALLOCATION_MB) {
-                if (lowEndMode && processors <= 4) {
-                    args.add("-XX:+UseSerialGC");
-                } else {
-                    args.add("-XX:+UseParallelGC");
-                }
-                parallelOrSerial = true;
-            }
-            // Small allocation on any Java, or any allocation on Java 8, gets a modest pause goal.
-        } else {
+        boolean parallelOrSerial;
+        if (userPickedCollector) {
+            // Their collector stays; only add the goals that collector understands.
             parallelOrSerial = userSet(user, "UseParallelGC") || userSet(user, "UseSerialGC");
+            if (parallelOrSerial) {
+                if (!userSet(user, "MaxGCPauseMillis")) args.add("-XX:MaxGCPauseMillis=50");
+                if (!userSet(user, "GCTimeRatio")) args.add("-XX:GCTimeRatio=4");
+                if (!userSet(user, "UseAdaptiveSizePolicy")) args.add("-XX:-UseAdaptiveSizePolicy");
+            }
+        } else {
+            parallelOrSerial = true;
+            if (!userSet(user, "UseParallelGC")) args.add("-XX:+UseParallelGC");
+            if (!userSet(user, "MaxGCPauseMillis")) args.add("-XX:MaxGCPauseMillis=50");
+            if (!userSet(user, "GCTimeRatio")) args.add("-XX:GCTimeRatio=4");
+            if (!userSet(user, "UseAdaptiveSizePolicy")) args.add("-XX:-UseAdaptiveSizePolicy");
         }
 
-        if (!userSet(user, "MaxGCPauseMillis") && !parallelOrSerial) {
-            // G1 only (and Java 8's CMS, which is not selected here): 40 ms keeps single frames short without
-            // forcing collections as often as the 50 ms the launcher used to set for every device.
-            args.add("-XX:MaxGCPauseMillis=40");
-        }
-        if (!userSet(user, "GCTimeRatio") && parallelOrSerial) {
-            // Give the collector more time before growing the heap: fewer, larger young pauses than a long
-            // series of short ones while the integrated server generates chunks.
-            args.add("-XX:GCTimeRatio=12");
-        }
-        if (!userSet(user, "ParallelGCThreads") && javaVersion >= 9 && processors >= 8
-                && allocationMb > SMALL_ALLOCATION_MB && allocationMb <= MODERATE_ALLOCATION_MB) {
-            args.add("-XX:ParallelGCThreads=" + Math.max(2, processors / 2));
-        }
-        if (!userSet(user, "ConcGCThreads") && javaVersion >= 9 && processors >= 8 && !parallelOrSerial
-                && allocationMb > MODERATE_ALLOCATION_MB) {
-            // Large heaps on many-core phones: keep one core free for the render thread.
-            args.add("-XX:ConcGCThreads=" + Math.max(1, processors / 4));
-        }
-        if (javaVersion >= 9 && !userSet(user, "ClassUnloading")) {
-            args.add("-XX:-ClassUnloadingWithConcurrentMark");
+        // String deduplication: an implementation of G1/Shenandoah below Java 18, of every collector from 18.
+        boolean deduplicationSupported = javaVersion >= STRING_DEDUPLICATION_ANY_COLLECTOR_JAVA
+                || !parallelOrSerial;
+        if (deduplicationSupported && !userSet(user, "UseStringDeduplication")) {
+            args.add("-XX:+UseStringDeduplication");
         }
         return args;
     }
@@ -94,18 +82,38 @@ public final class PerformanceProfile {
      * - <b>PerfDisableSharedMem</b>: the JVM otherwise memory-maps the hsperfdata file and faults it in on writes
      *   from every thread; on Android that file is on /data, so a fault can block a frame. The only cost is that
      *   attach-based profilers see no counters, which this launcher does not use.
+     * - <b>Headless AWT</b>: see {@link #needsAwt}.
      * Nothing here changes the heap size or the collector, and a user argument with the same option name wins.
      *
-     * @param userArgs the user's Java arguments, which keep precedence
+     * @param userArgs  the user's Java arguments, which keep precedence
+     * @param needsAwt  the launch keeps AWT and needs a display ({@code java.awt.headless=false})
      * @return extra arguments, in the order they should be appended
      */
-    public static List<String> getRenderThreadJvmArgs(List<String> userArgs) {
+    public static List<String> getRenderThreadJvmArgs(List<String> userArgs, boolean needsAwt) {
         List<String> args = new ArrayList<>();
         List<String> user = userArgs == null ? new ArrayList<String>() : userArgs;
         if (!userSet(user, "PerfDisableSharedMem")) {
             args.add("-XX:+PerfDisableSharedMem");
         }
+        if (!needsAwt && !userSet(user, "java.awt.headless")) {
+            args.add("-Djava.awt.headless=true");
+        }
         return args;
+    }
+
+    /**
+     * Whether a launch needs a real AWT display: only the "external display" option (Caciocavallo) does, and it
+     * sets {@code -Djava.awt.headless=false} itself.
+     *
+     * @param jvmArgs the complete argument list of the launch, including the user's own
+     */
+    public static boolean needsAwt(List<String> jvmArgs) {
+        if (jvmArgs == null) return false;
+        for (String arg : jvmArgs) {
+            if (arg == null) continue;
+            if (arg.startsWith("-Djava.awt.headless=false") || arg.startsWith("-Dawt.toolkit=")) return true;
+        }
+        return false;
     }
 
     /** Minecraft's FPS slider maximum, which the game's video settings label "Unlimited". */

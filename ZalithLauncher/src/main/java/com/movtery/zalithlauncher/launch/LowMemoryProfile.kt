@@ -17,7 +17,8 @@ import java.util.GregorianCalendar
  * - Compact object headers (Java 25, JEP 519, 8 instead of 12 bytes per object): about 10 % less heap in use
  *   (median heap after GC: 26.1.2 349 -> 315 MB, 26.2 333 -> 304 MB, 26.3 337 -> 303 MB) and fewer collections.
  *   Java 21 refuses the option ("Unrecognized VM option"), and it needs a 64-bit JVM.
- * - String deduplication (with every collector since Java 18): another few percent, fewer collections.
+ * - String deduplication: another few percent, fewer collections. It is added by PerformanceProfile (which knows
+ *   which collector the launch runs), together with the rest of the default JVM options.
  * - Not used: Serial GC was worse (full collections triggered by class metadata, pauses up to 450 ms).
  * - Not here either: -XX:MaxGCPauseMillis. It is a G1 option; Parallel and Serial ignore it, and it is now
  *   added by PerformanceProfile only for the collector that reads it.
@@ -33,16 +34,14 @@ object LowMemoryProfile {
     fun getJvmArgs(runtime: Runtime, allocationMb: Int, userArgs: List<String>): List<String> {
         fun userSet(name: String) = userArgs.any { it.contains(name) }
         val args = ArrayList<String>()
-        if (!userSet("PerfDisableSharedMem")) {
-            args.add("-XX:+PerfDisableSharedMem")
-        }
+        // -XX:+PerfDisableSharedMem is added by PerformanceProfile.getRenderThreadJvmArgs, not here, so the
+        // launch does not carry the same option twice.
         if (!userSet("DisableExplicitGC")) {
             args.add("-XX:+DisableExplicitGC")
         }
         if (allocationMb <= MAX_ALLOCATION_MB) {
-            if (runtime.javaVersion >= 18 && !userSet("StringDeduplication")) {
-                args.add("-XX:+UseStringDeduplication")
-            }
+            // UseStringDeduplication is not added here: PerformanceProfile adds it for the collector the launch
+            // actually runs, so it cannot end up on the JVM twice.
             if (runtime.javaVersion >= 25 && is64Bit(runtime) && !userSet("CompactObjectHeaders")) {
                 args.add("-XX:+UseCompactObjectHeaders")
             }

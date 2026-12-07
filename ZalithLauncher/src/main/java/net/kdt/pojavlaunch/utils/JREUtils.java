@@ -571,20 +571,20 @@ public final class JREUtils {
         }
         userArgs.addAll(lowMemoryArgs);
 
-        // Hardware-sized JVM options (collector, pause target, GC threads), see PerformanceProfile
+        // The launcher's default collector and collection goals, see PerformanceProfile. They go after the
+        // runtime fixes so that a user argument (or the JVM's own client-VM emulation on arm32) still wins.
         List<String> performanceArgs = PerformanceProfile.getJvmArgs(
                 runtime.javaVersion,
                 allocation,
-                java.lang.Runtime.getRuntime().availableProcessors(),
-                AllSettings.getLowEndMode().getValue(),
                 userArgs);
         if (!performanceArgs.isEmpty()) {
-            Logger.appendToLog("Info: performance profile, adding: " + String.join(" ", performanceArgs));
+            Logger.appendToLog("Info: JVM profile, adding: " + String.join(" ", performanceArgs));
         }
         userArgs.addAll(performanceArgs);
 
         // Options that keep other threads from stealing the render thread's time, see PerformanceProfile
-        List<String> renderArgs = PerformanceProfile.getRenderThreadJvmArgs(userArgs);
+        boolean needsAwt = PerformanceProfile.needsAwt(userArgs) || PerformanceProfile.needsAwt(JVMArgs);
+        List<String> renderArgs = PerformanceProfile.getRenderThreadJvmArgs(userArgs, needsAwt);
         if (!renderArgs.isEmpty()) {
             Logger.appendToLog("Info: render thread profile, adding: " + String.join(" ", renderArgs));
         }

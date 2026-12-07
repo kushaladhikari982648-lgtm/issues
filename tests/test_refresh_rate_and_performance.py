@@ -96,11 +96,49 @@ class RefreshRateSettingTests(unittest.TestCase):
         self.assertIn('if (forceVsync || !highestRefresh || panelHz < 60f) return 0;', profile)
 
 
+class SettingsScrollTests(unittest.TestCase):
+    """Touching a slider must not scroll the settings page (the page jumped to the top on every press)."""
+
+    def test_settings_pages_use_the_focus_filtering_scroll_view(self):
+        for name in ('control', 'game', 'launcher', 'video', 'experimental'):
+            root = ET.parse(RES / ('layout/settings_fragment_%s.xml' % name)).getroot()
+            # The root itself must be the filtering ScrollView, not a plain one wrapping it.
+            self.assertEqual('com.movtery.zalithlauncher.ui.view.NoFocusScrollView', root.tag, name)
+            # It must really be a ScrollView subclass, or the layout changes behaviour.
+            source = read('ZalithLauncher/src/main/java/com/movtery/zalithlauncher/ui/view/NoFocusScrollView.kt')
+            self.assertIn(') : ScrollView(context, attrs, defStyleAttr)', source)
+
+    def test_focus_driven_scrolling_is_filtered(self):
+        source = read('ZalithLauncher/src/main/java/com/movtery/zalithlauncher/ui/view/NoFocusScrollView.kt')
+        # Both paths ScrollView uses to reveal a focused child are neutralised ...
+        self.assertIn('override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect?): Int', source)
+        self.assertIn('override fun requestChildRectangleOnScreen(', source)
+        self.assertIn('if (!isEditTextFocused(this)) return 0', source)
+        self.assertIn('if (!isEditTextFocused(this)) return false', source)
+        # ... while an EditText keeps its row on screen, because the keyboard would cover it.
+        self.assertIn('view.findFocus() is EditText', source)
+
+
 class PerformanceProfileTests(unittest.TestCase):
-    def test_low_memory_profile_no_longer_adds_a_g1_only_option_blindly(self):
+    def test_one_default_jvm_set_is_added_to_every_launch(self):
+        profile = read('ZalithLauncher/src/main/java/com/movtery/zalithlauncher/launch/PerformanceProfile.java')
+        # The set players asked for: Parallel GC with a 50 ms goal, a growth ratio, deduplication, headless AWT.
+        for flag in ('"-XX:+UseParallelGC"', '"-XX:MaxGCPauseMillis=50"', '"-XX:GCTimeRatio=4"',
+                     '"-XX:-UseAdaptiveSizePolicy"', '"-XX:+UseStringDeduplication"',
+                     '"-Djava.awt.headless=true"'):
+            self.assertIn(flag, profile)
+        # LowMemoryProfile must not add the deduplication flag a second time.
         low = read('ZalithLauncher/src/main/java/com/movtery/zalithlauncher/launch/LowMemoryProfile.kt')
-        self.assertNotIn('"-XX:MaxGCPauseMillis=50"', low)
-        self.assertIn('PerformanceProfile', read('ZalithLauncher/src/main/java/net/kdt/pojavlaunch/utils/JREUtils.java'))
+        self.assertNotIn('args.add("-XX:+UseStringDeduplication")', low)
+        # Nor a second PerfDisableSharedMem (PerformanceProfile.getRenderThreadJvmArgs adds it).
+        self.assertNotIn('args.add("-XX:+PerfDisableSharedMem")', low)
+        launch = read('ZalithLauncher/src/main/java/net/kdt/pojavlaunch/utils/JREUtils.java')
+        self.assertIn('PerformanceProfile.getJvmArgs(', launch)
+        self.assertIn('PerformanceProfile.getRenderThreadJvmArgs(userArgs, needsAwt)', launch)
+        # The external-display (Caciocavallo) launch keeps a real AWT and must not be made headless.
+        args = read('ZalithLauncher/src/main/java/com/movtery/zalithlauncher/launch/LaunchArgs.kt')
+        self.assertIn('"-Djava.awt.headless=false"', args)
+        self.assertIn('PerformanceProfile.needsAwt', launch)
 
     @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required; executed in CI')
     def test_modern_options_repair_for_sdl_and_vulkan_launches(self):

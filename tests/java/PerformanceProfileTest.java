@@ -34,7 +34,7 @@ public final class PerformanceProfileTest {
         jvmPolicy();
         renderThreadArgs();
         fpsLimitStore();
-        System.out.println("PASS: refresh modes, FPS limit, JVM profile for entry-level and high-end devices");
+        System.out.println("PASS: refresh modes, FPS limit, JVM profile (Parallel GC default set)");
     }
 
     private static void refreshModes() {
@@ -99,69 +99,69 @@ public final class PerformanceProfileTest {
     }
 
     private static void renderThreadArgs() {
-        // The shared memory perf file is what the two flags below avoid; a user's own value always wins.
-        check(has(PerformanceProfile.getRenderThreadJvmArgs(new ArrayList<String>()), "-XX:+PerfDisableSharedMem"),
-                "perf shared memory disabled by default");
-        check(!has(PerformanceProfile.getRenderThreadJvmArgs(Arrays.asList("-XX:-PerfDisableSharedMem")),
+        // The shared memory perf file is what the flag below avoids; a user's own value always wins.
+        check(has(PerformanceProfile.getRenderThreadJvmArgs(new ArrayList<String>(), false),
+                "-XX:+PerfDisableSharedMem"), "perf shared memory disabled by default");
+        check(!has(PerformanceProfile.getRenderThreadJvmArgs(Arrays.asList("-XX:-PerfDisableSharedMem"), false),
                 "-XX:+PerfDisableSharedMem"), "user argument wins");
+        // Headless AWT: default on, skipped for the Caciocavallo launch, and a user value wins.
+        check(has(PerformanceProfile.getRenderThreadJvmArgs(new ArrayList<String>(), false),
+                "-Djava.awt.headless=true"), "AWT stays headless by default");
+        check(!has(PerformanceProfile.getRenderThreadJvmArgs(new ArrayList<String>(), true),
+                "-Djava.awt.headless=true"), "the external-display profile needs a real AWT");
+        check(!has(PerformanceProfile.getRenderThreadJvmArgs(Arrays.asList("-Djava.awt.headless=false"), true),
+                "-Djava.awt.headless=true"), "own headless choice respected");
+        check(PerformanceProfile.needsAwt(Arrays.asList("-Djava.awt.headless=false")), "awt property detected");
+        check(PerformanceProfile.needsAwt(Arrays.asList("-Dawt.toolkit=com.github.caciocavallosilano.cacio.ctc.CTCToolkit")),
+                "cacio toolkit detected");
+        check(!PerformanceProfile.needsAwt(Collections.<String>emptyList()), "nothing to detect");
     }
 
     private static void jvmPolicy() {
         List<String> none = Collections.emptyList();
 
-        // Entry-level: 2 GB phone, 4 cores, 1 GB (or less) heap, low-end mode.
-        List<String> entry = PerformanceProfile.getJvmArgs(25, 1024, 4, true, none);
-        check(has(entry, "-XX:+UseSerialGC"), "4-core low-end device uses Serial GC");
-        check(!has(entry, "-XX:+UseParallelGC"), "no competing collector");
-        check(!entry.contains("-XX:MaxGCPauseMillis=40"), "Serial does not read the pause target");
-        check(has(entry, "-XX:GCTimeRatio=12"), "Serial gets a growth ratio instead");
-        check(has(entry, "-XX:-ClassUnloadingWithConcurrentMark"), "no pointless class unloading");
-        check(has(entry, "-XX:+UseSerialGC") == true, "one collector only");
+        // One default set for every device: the options players report as steadier than G1 on phones.
+        for (int[] device : new int[][]{ {25, 1024}, {21, 3072}, {17, 8192}, {8, 2048} }) {
+            List<String> args = PerformanceProfile.getJvmArgs(device[0], device[1], none);
+            String where = "Java " + device[0] + ", " + device[1] + " MB";
+            check(has(args, "-XX:+UseParallelGC"), where + ": Parallel GC");
+            check(has(args, "-XX:MaxGCPauseMillis=50"), where + ": 50 ms pause goal");
+            check(has(args, "-XX:GCTimeRatio=4"), where + ": growth ratio");
+            check(has(args, "-XX:-UseAdaptiveSizePolicy"), where + ": no generation resizing");
+            check(!args.contains("-XX:+UseSerialGC") && !args.contains("-XX:+UseG1GC"), where + ": one collector only");
+        }
 
-        // A 2 GB heap on 8 cores: Parallel, but no collector-thread cap (the heap is below the moderate band).
-        List<String> small = PerformanceProfile.getJvmArgs(25, 2048, 8, false, none);
-        check(has(small, "-XX:+UseParallelGC"), "2 GB heap uses Parallel GC");
-        check(has(small, "-XX:GCTimeRatio=12"), "growth ratio for Parallel");
-        check(!has(small, "-XX:+UseSerialGC"), "not Serial on 8 cores");
-        check(!has(small, "-XX:MaxGCPauseMillis=40"), "Parallel ignores the pause target");
-        check(noPrefix(small, "-XX:ParallelGCThreads="), "small heap needs no thread cap");
+        // String deduplication is a G1/Shenandoah implementation below Java 18, and works with every collector
+        // from Java 18 (JDK-8272609). Passing it to Parallel GC on an older JVM only disables it with a warning.
+        check(has(PerformanceProfile.getJvmArgs(17, 2048, none), "-XX:+UseStringDeduplication") == false,
+                "Java 17 + Parallel GC cannot deduplicate strings");
+        check(has(PerformanceProfile.getJvmArgs(18, 2048, none), "-XX:+UseStringDeduplication"),
+                "Java 18 + Parallel GC deduplicates strings");
+        check(has(PerformanceProfile.getJvmArgs(25, 512, none), "-XX:+UseStringDeduplication"),
+                "small heaps deduplicate too");
 
-        // 3 GB on 8 cores: G1 with a pause target and half the cores collecting.
-        List<String> moderate = PerformanceProfile.getJvmArgs(25, 3072, 8, false, none);
-        check(!has(moderate, "-XX:+UseParallelGC") && !has(moderate, "-XX:+UseSerialGC"), "G1 above 2 GB");
-        check(moderate.contains("-XX:MaxGCPauseMillis=40"), "G1 pause target");
-        check(moderate.contains("-XX:ParallelGCThreads=4"), "half the cores collect");
-        check(!has(moderate, "-XX:GCTimeRatio=12"), "G1 uses its own time ratio");
-        check(!has(moderate, "-XX:+UseTransparentHugePages"), "no huge pages: JREUtils purges them");
+        // The user's own collector always wins, and only the goals it understands are added.
+        List<String> userG1 = PerformanceProfile.getJvmArgs(21, 4096,
+                Arrays.asList("-XX:+UseG1GC", "-XX:MaxGCPauseMillis=120"));
+        check(!has(userG1, "-XX:+UseParallelGC"), "user collector respected");
+        check(!has(userG1, "-XX:MaxGCPauseMillis=50"), "user pause goal respected");
+        check(!has(userG1, "-XX:GCTimeRatio=4"), "G1 does not read GCTimeRatio");
+        check(!has(userG1, "-XX:-UseAdaptiveSizePolicy"), "G1 does not resize generations");
+        check(has(userG1, "-XX:+UseStringDeduplication"), "G1 deduplicates strings");
 
-        // High-end: 12 GB phone, 16 cores, 8 GB heap: G1 stays, concurrent collector threads are capped.
-        List<String> highEnd = PerformanceProfile.getJvmArgs(25, 8192, 16, false, none);
-        check(!has(highEnd, "-XX:+UseParallelGC") && !has(highEnd, "-XX:+UseSerialGC"), "G1 stays on flagships");
-        check(highEnd.contains("-XX:MaxGCPauseMillis=40"), "G1 pause target");
-        check(noPrefix(highEnd, "-XX:ParallelGCThreads="), "large heaps are not capped there");
-        check(highEnd.contains("-XX:ConcGCThreads=4"), "a quarter of the cores collect concurrently");
+        List<String> userSerial = PerformanceProfile.getJvmArgs(17, 1024, Arrays.asList("-XX:+UseSerialGC"));
+        check(!has(userSerial, "-XX:+UseParallelGC"), "user Serial GC respected");
+        check(has(userSerial, "-XX:GCTimeRatio=4"), "Serial gets the growth ratio");
+        check(!has(userSerial, "-XX:+UseStringDeduplication"), "Serial below Java 18 cannot deduplicate");
 
-        // Java 8: the pause target is not a G1 default there, so the collector is chosen explicitly.
-        List<String> java8 = PerformanceProfile.getJvmArgs(8, 4096, 8, false, none);
-        check(has(java8, "-XX:+UseParallelGC"), "Java 8 with a small heap stays off CMS");
-        check(!has(java8, "-XX:-ClassUnloadingWithConcurrentMark"), "Java 9+ only option");
-
-        // The user's own collector always wins.
-        List<String> userG1 = PerformanceProfile.getJvmArgs(25, 1024, 4, true,
-                Arrays.asList("-XX:+UseG1GC"));
-        check(!has(userG1, "-XX:+UseSerialGC") && !has(userG1, "-XX:+UseParallelGC"), "user collector respected");
-        List<String> userPause = PerformanceProfile.getJvmArgs(25, 8192, 16, false,
+        // A pause goal alone (no collector) keeps their value: the launcher must not add a second one.
+        List<String> ownPause = PerformanceProfile.getJvmArgs(25, 2048,
                 Arrays.asList("-XX:MaxGCPauseMillis=90"));
-        check(!userPause.contains("-XX:MaxGCPauseMillis=40"), "user pause target respected");
-        List<String> userUnloading = PerformanceProfile.getJvmArgs(25, 1024, 4, true,
-                Arrays.asList("-XX:+ClassUnloadingWithConcurrentMark"));
-        check(!has(userUnloading, "-XX:-ClassUnloadingWithConcurrentMark"), "user unloading choice respected");
+        check(!has(ownPause, "-XX:MaxGCPauseMillis=50"), "user pause goal is not overridden");
+        check(has(ownPause, "-XX:+UseParallelGC"), "still the default collector");
 
         // No flags at all when there is no heap to reason about.
-        check(PerformanceProfile.getJvmArgs(25, 0, 8, false, none).isEmpty(), "no allocation, no policy");
-        // A 3 GB flagship allocation is not treated as entry-level.
-        List<String> three = PerformanceProfile.getJvmArgs(25, 3072, 8, false, none);
-        check(!has(three, "-XX:+UseSerialGC"), "3 GB allocation is not entry-level");
+        check(PerformanceProfile.getJvmArgs(25, 0, none).isEmpty(), "no allocation, no policy");
     }
 
     private static void fpsLimitStore() throws Exception {

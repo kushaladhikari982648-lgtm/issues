@@ -1,4 +1,4 @@
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" android:layout_width="match_parent" android:layout_height="match_parent" tools:ignore="UseSwitchCompatOrMaterialXml">
+<com.movtery.zalithlauncher.ui.view.NoFocusScrollView xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" android:layout_width="match_parent" android:layout_height="match_parent" tools:ignore="UseSwitchCompatOrMaterialXml">
   <androidx.appcompat.widget.LinearLayoutCompat android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="8dp" android:orientation="vertical" android:paddingVertical="8dp">
     <androidx.appcompat.widget.LinearLayoutCompat android:id="@+id/custom_controls_category" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/background_card" android:orientation="vertical" android:paddingHorizontal="@dimen/_2sdp" android:paddingVertical="8dp">
       <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginHorizontal="8dp" android:text="@string/setting_category_control" android:textColor="@color/settings_category" />
@@ -110,4 +110,4 @@
       </com.movtery.zalithlauncher.ui.layout.AnimRelativeLayout>
     </androidx.appcompat.widget.LinearLayoutCompat>
   </androidx.appcompat.widget.LinearLayoutCompat>
-</ScrollView>
+</com.movtery.zalithlauncher.ui.view.NoFocusScrollView>
