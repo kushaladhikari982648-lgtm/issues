@@ -263,6 +263,84 @@ jobs:
           path: ZalithLauncher/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+  UploadDraftBuild:
+    # Download-only file host for the test build: copies this run's ARM APKs (and their checksums) into an
+    # existing DRAFT release, so they get a normal GitHub download link instead of living behind the Actions
+    # tab. It never publishes: it only uploads into a release that is already a draft, it never calls
+    # `gh release edit --draft=false`, and it removes the "upload pending" marker afterwards so later pushes
+    # do not upload again.
+    needs: [BuildArm32And64Only, CompatibilityChecks, NativeDependencies]
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a draft that asks for this build
+        id: draft
+        run: |
+          set -o pipefail
+          TAG="v$(sed -n 's/^launcher_version_name=//p' ZalithLauncher/gradle.properties | tr -d '[:space:]')-test"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if ! gh release view "$TAG" --json isDraft,body > draft.json 2>/dev/null; then
+            echo "::notice title=No draft::$TAG does not exist, nothing to upload."
+            echo "wanted=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, sys
+          rel = json.load(open('draft.json'))
+          if not rel['isDraft']:
+              sys.exit('::error title=Not a draft::the release is published; this job only fills drafts.')
+          wanted = '<!-- upload-pending -->' in (rel.get('body') or '')
+          print('draft exists, upload wanted:', wanted)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('wanted=%s\n' % ('true' if wanted else 'false'))
+          PY
+      - uses: actions/download-artifact@v8
+        if: steps.draft.outputs.wanted == 'true'
+        with:
+          pattern: OrbitLauncher-direct-*
+          path: apks
+      - name: Rename, checksum and upload into the draft
+        if: steps.draft.outputs.wanted == 'true'
+        run: |
+          set -o pipefail
+          VERSION=$(sed -n 's/^launcher_version_name=//p' ZalithLauncher/gradle.properties | tr -d '[:space:]')
+          export VERSION
+          python3 - <<'PY'
+          import glob, os, shutil, sys
+          version = os.environ['VERSION']
+          wanted = {'arm64': 'Orbit Launcher %s.apk' % version,
+                    'arm': 'Orbit Launcher %s (32-bit).apk' % version}
+          os.makedirs('out', exist_ok=True)
+          for arch, name in wanted.items():
+              apks = glob.glob('apks/OrbitLauncher-direct-%s/*.apk' % arch)
+              if len(apks) != 1:
+                  sys.exit('::error title=Wrong artifact contents::expected one APK for %s, got %s' % (arch, apks))
+              dest = os.path.join('out', name)
+              shutil.copyfile(apks[0], dest)
+              print('staged', name, os.path.getsize(dest), 'bytes')
+          PY
+          (cd out && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release upload "$TAG" out/* --clobber
+          # Drop the marker so a later push does not overwrite these files.
+          python3 - <<'PY'
+          import json, os, subprocess
+          tag = os.environ['TAG']
+          rel = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'body,isDraft']))
+          body = (rel['body'] or '').replace('<!-- upload-pending -->', '').rstrip() + '\n'
+          open('notes.md', 'w').write(body)
+          subprocess.check_call(['gh', 'release', 'edit', tag, '--notes-file', 'notes.md'])
+          after = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'isDraft,assets']))
+          print('still a draft:', after['isDraft'])
+          for asset in after['assets']:
+              print(asset['name'], asset['size'], asset['browser_download_url'])
+          PY
+
   PublishPreRelease103:
     needs: [BuildArm32And64Only, CompatibilityChecks]
     # Only from the repository's default branch, or from a tag. This is the workflow's only
