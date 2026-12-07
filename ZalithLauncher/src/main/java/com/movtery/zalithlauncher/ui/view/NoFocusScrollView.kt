@@ -37,7 +37,7 @@ class NoFocusScrollView @JvmOverloads constructor(
         return super.computeScrollDeltaToGetChildRectOnScreen(rect)
     }
 
-    override fun requestChildRectangleOnScreen(child: View?, rectangle: Rect?, immediate: Boolean): Boolean {
+    override fun requestChildRectangleOnScreen(child: View, rectangle: Rect, immediate: Boolean): Boolean {
         if (!isEditTextFocused(this)) return false
         return super.requestChildRectangleOnScreen(child, rectangle, immediate)
     }
