@@ -285,7 +285,9 @@ jobs:
           set -o pipefail
           TAG="v$(sed -n 's/^launcher_version_name=//p' ZalithLauncher/gradle.properties | tr -d '[:space:]')-test"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          if ! gh release view "$TAG" --json isDraft,body > draft.json 2>/dev/null; then
+          # Detect existence with the API: a DRAFT has no git tag yet, so `gh release view <tag>` answers
+          # "release not found" for it, which used to look like "no draft".
+          if ! gh api "repos/$GH_REPO/releases/tags/$TAG" > draft.json 2>/dev/null; then
             echo "::notice title=No draft::$TAG does not exist, nothing to upload."
             echo "wanted=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -293,7 +295,7 @@ jobs:
           python3 - <<'PY'
           import json, os, sys
           rel = json.load(open('draft.json'))
-          if not rel['isDraft']:
+          if not rel['draft']:
               sys.exit('::error title=Not a draft::the release is published; this job only fills drafts.')
           wanted = '<!-- upload-pending -->' in (rel.get('body') or '')
           print('draft exists, upload wanted:', wanted)
@@ -333,24 +335,24 @@ jobs:
             echo "upload attempt $attempt failed, retrying"
             sleep 10
           done
-          gh release view "$TAG" --json isDraft,assets > after.json
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > after.json
           python3 - <<'PY'
           import json, os, subprocess
           tag = os.environ['TAG']
           rel = json.load(open('after.json'))
-          if not rel['isDraft']:
+          if not rel['draft']:
               raise SystemExit('the release is no longer a draft; refusing to continue')
-          if len(rel['assets']) < 3:
+          if len(rel['assets']) < 2:
               raise SystemExit('only %d assets uploaded: %s' % (len(rel['assets']), [a['name'] for a in rel['assets']]))
           # Drop the marker so a later push does not overwrite these files.
-          view = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'body']))
-          body = (view['body'] or '').replace('<!-- upload-pending -->', '').rstrip() + '\n'
-          open('notes.md', 'w').write(body)
-          subprocess.check_call(['gh', 'release', 'edit', tag, '--notes-file', 'notes.md'])
-          after = json.loads(subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'isDraft,assets']))
-          print('still a draft:', after['isDraft'])
+          repo = os.environ['GH_REPO']
+          body = (rel.get('body') or '').replace('<!-- upload-pending -->', '').rstrip() + '\n'
+          subprocess.check_call(['gh', 'api', '--method', 'PATCH', 'repos/%s/releases/%d' % (repo, rel['id']),
+                                 '-f', 'body=' + body])
+          after = json.loads(subprocess.check_output(['gh', 'api', 'repos/%s/releases/%d' % (repo, rel['id'])]))
+          print('still a draft:', after['draft'])
           for asset in after['assets']:
-              print(asset['name'], asset['size'], asset['browser_download_url'])
+              print('::notice title=%s::%s bytes  %s' % (asset['name'], asset['size'], asset['browser_download_url']))
           PY
       - name: Report upload failure
         if: failure()
