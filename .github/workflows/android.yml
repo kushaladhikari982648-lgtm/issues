@@ -306,6 +306,8 @@ jobs:
           pattern: OrbitLauncher-direct-*
           path: apks
       - name: Rename, checksum and upload into the draft
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
         run: |
           set -o pipefail
           VERSION=$(sed -n 's/^launcher_version_name=//p' ZalithLauncher/gradle.properties | tr -d '[:space:]')
