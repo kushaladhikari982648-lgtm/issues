@@ -289,17 +289,18 @@ jobs:
         id: draft
         run: |
           set -o pipefail
-          TAG="v$(sed -n 's/^launcher_version_name=//p' ZalithLauncher/gradle.properties | tr -d '[:space:]')-test"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          # Detect existence with the API: a DRAFT has no git tag yet, so `gh release view <tag>` answers
-          # "release not found" for it, which used to look like "no draft".
+          # Identify the draft by name, not by tag: a GitHub draft is untagged (tag_name is
+          # "untagged-<hash>") until it is published, so matching on v<version>-test never found it and
+          # every push ended in "expected one APK ..., got []".
+          NAME="Orbit Launcher $(sed -n 's/^launcher_version_name=//p' ZalithLauncher/gradle.properties | tr -d '[:space:]') (download only, not released)"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
           if ! gh api "repos/$GH_REPO/releases?per_page=100" --paginate \
-              --jq ".[] | select(.tag_name == \"$TAG\")" > draft.json 2>/dev/null; then
+              --jq ".[] | select(.name == \"$NAME\" and .draft)" > draft.json 2>/dev/null; then
             echo "::error title=Release lookup failed::could not list releases"
             exit 1
           fi
           if [ ! -s draft.json ]; then
-            echo "::notice title=No draft::$TAG does not exist, nothing to upload."
+            echo "::notice title=No draft::$NAME does not exist, nothing to upload."
             echo "wanted=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -321,7 +322,7 @@ jobs:
           path: apks
       - name: Rename, checksum and upload into the draft
         env:
-          TAG: ${{ steps.draft.outputs.tag }}
+          NAME: ${{ steps.draft.outputs.name }}
           RELEASE_ID: ${{ steps.draft.outputs.id }}
         run: |
           set -o pipefail
@@ -344,14 +345,13 @@ jobs:
           PY
           (cd out && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
           for attempt in 1 2 3; do
-            if gh release upload "$TAG" out/* --clobber; then break; fi
+            if gh release upload "$RELEASE_ID" out/* --clobber; then break; fi
             echo "upload attempt $attempt failed, retrying"
             sleep 10
           done
           gh api "repos/$GH_REPO/releases/$RELEASE_ID" > after.json
           python3 - <<'PY'
           import json, os, subprocess
-          tag = os.environ['TAG']
           rel = json.load(open('after.json'))
           if not rel['draft']:
               raise SystemExit('the release is no longer a draft; refusing to continue')
