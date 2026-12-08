@@ -2,6 +2,7 @@ package com.movtery.zalithlauncher.feature.download
 
 import android.content.Context
 import com.movtery.zalithlauncher.R
+import com.movtery.zalithlauncher.context.ContextExecutor
 import com.movtery.zalithlauncher.feature.log.Logging
 import com.movtery.zalithlauncher.launch.LwjglSelection
 import com.movtery.zalithlauncher.task.TaskExecutors
@@ -232,6 +233,24 @@ object RuntimeManager {
     // LWJGL 2
     // ---------------------------------------------------------------------------------------------
 
+    /**
+     * Reads the LWJGL 2 support libraries from this APK's assets. The {@code .sha256} files next to
+     * them are written at build time, so a mismatched or trimmed APK is caught before the game runs.
+     */
+    private fun packagedNatives(): RuntimeInstaller.AssetVerifier = object : RuntimeInstaller.AssetVerifier {
+        private val assets = ContextExecutor.getApplication().assets
+
+        override fun digestOf(asset: String): String? = try {
+            assets.open(asset).use { it.readBytes().decodeToString().trim() }
+        } catch (e: IOException) {
+            null
+        }
+
+        override fun copy(asset: String, target: File) {
+            assets.open(asset).use { input -> target.outputStream().use { input.copyTo(it) } }
+        }
+    }
+
     fun isLwjgl2Installed(): Boolean = RuntimeInstaller.isLwjgl2Installed(File(PathManager.DIR_GAME_HOME), abiName())
 
     fun lwjgl2Layout(): RuntimeInstaller.Lwjgl2Layout? =
@@ -278,8 +297,10 @@ object RuntimeManager {
             if (asset.name == LwjglSelection.nativeAsset(abi)) nativeArchive = target
         }
         val layout = RuntimeInstaller.installLwjgl2(
-            File(PathManager.DIR_GAME_HOME), abi, assets, files, nativeArchive
-                ?: throw IOException("The LWJGL 2 native archive is missing")
+            File(PathManager.DIR_GAME_HOME), abi, assets, files,
+            nativeArchive ?: throw IOException("The LWJGL 2 native archive is missing"),
+            // The APK's own copy of libglfw.so/libjawt.so: the upstream release does not publish them.
+            packagedNatives()
         )
         files.forEach { it.delete() }
         Logging.i(LOG_TAG, "Installed LWJGL ${LwjglSelection.LWJGL2_VERSION} for $abi")

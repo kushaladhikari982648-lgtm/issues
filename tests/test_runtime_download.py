@@ -15,6 +15,7 @@ per-ABI archives inside it are where the JVM binaries live, so an installer that
 ``<abi>/`` directories installs nothing.
 """
 import io
+import json
 import shutil
 import subprocess
 import tarfile
@@ -143,6 +144,28 @@ class UpstreamArchiveLayoutTest(unittest.TestCase):
         # jre8-pojav keeps the JVM in lib/<arch>/server, not lib/server.
         self.assertIn('libjvm.so', installer)
         self.assertIn('findJvmLibrary', installer)
+
+    def test_lwjgl2_support_libraries_come_from_the_apk(self):
+        # The release jar has no libglfw.so/libjawt.so (checked against its asset list): they are
+        # fetched from the upstream tree at a pinned commit and packaged into jniLibs.
+        fetch = (ROOT / 'tools/fetch_lwjgl2_natives.py').read_text()
+        self.assertIn('platform_build/glfw-android', fetch)
+        self.assertIn("'libglfw.so', 'libjawt.so'", fetch)
+        lock = json.loads((ROOT / 'tools/renderer-lock.json').read_text())
+        self.assertRegex(lock['lwjgl2NativesCommit'], r'^[0-9a-f]{40}$')
+        for abi in ABIS:
+            for name in ('libglfw.so', 'libjawt.so'):
+                self.assertRegex(lock['lwjgl2Natives'][f'{abi}/{name}'], r'^[0-9a-f]{64}$')
+        # The digests are written next to the files and checked when they are copied.
+        self.assertIn("{name}.sha256", fetch)
+        # ...and the installer verifies them, then puts them next to the downloaded liblwjgl.so.
+        installer = read('com/movtery/zalithlauncher/feature/download/RuntimeInstaller.java')
+        self.assertIn('copyPackagedNatives(support, natives);', installer)
+        self.assertIn('VerifiedDownload.sha256(target)', installer)
+        manager = read('com/movtery/zalithlauncher/feature/download/RuntimeManager.kt')
+        self.assertIn('ContextExecutor.getApplication().assets', manager)
+        # jniLibs is not used: a subdirectory there is not packaged as native libraries.
+        self.assertIn('assets/lwjgl2', fetch)
 
     def test_lwjgl2_natives_are_flat_in_their_jar(self):
         installer = read('com/movtery/zalithlauncher/feature/download/RuntimeInstaller.java')

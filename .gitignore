@@ -41,3 +41,5 @@ __pycache__/
 /rustgl/target/
 /rustgl/vendor/
 dist/
+# Fetched by tools/fetch_lwjgl2_natives.py (upstream LWJGL 2 support libraries, pinned in tools/renderer-lock.json)
+/ZalithLauncher/src/main/assets/lwjgl2/

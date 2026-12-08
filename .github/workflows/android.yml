@@ -195,6 +195,12 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
           cache: gradle
+      # liblwjgl.so from the lwjgl2-glfw release needs libglfw.so/libjawt.so, which upstream only keeps in
+      # its source tree: they are fetched at the commit pinned in tools/renderer-lock.json into
+      # assets/lwjgl2/<abi>/, and RuntimeManager copies them next to the downloaded natives.
+      - name: Fetch LWJGL 2 support libraries
+        run: python3 tools/fetch_lwjgl2_natives.py
+
       - name: Build JRE JAR files
         run: |
           set -o pipefail
@@ -543,6 +549,12 @@ jobs:
           java-version: '17'
           cache: gradle
 
+      # liblwjgl.so from the lwjgl2-glfw release needs libglfw.so/libjawt.so, which upstream only keeps in
+      # its source tree: they are fetched at the commit pinned in tools/renderer-lock.json into
+      # assets/lwjgl2/<abi>/, and RuntimeManager copies them next to the downloaded natives.
+      - name: Fetch LWJGL 2 support libraries
+        run: python3 tools/fetch_lwjgl2_natives.py
+
       - name: Build JRE JAR files
         run: |
           set -o pipefail
@@ -743,6 +755,9 @@ jobs:
         run: |
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode --ignore-garbage > "$RUNNER_TEMP/gurkha-release.jks"
           echo "GURKHA_KEYSTORE_FILE=$RUNNER_TEMP/gurkha-release.jks" >> "$GITHUB_ENV"
+
+      - name: Fetch LWJGL 2 support libraries
+        run: python3 tools/fetch_lwjgl2_natives.py
 
       - name: Build JRE JAR files
         run: |

@@ -107,6 +107,15 @@ public final class LwjglSelection {
      * when it is present.
      */
     public static final String LWJGL2_BRIDGE_JAR = "lwjgl2-bridge.jar";
+    /**
+     * Asset directory holding the support libraries the upstream release does not publish
+     * ({@code assets/lwjgl2/<abi>/libglfw.so}, {@code libjawt.so}).
+     *
+     * <p>{@code liblwjgl.so} has them as {@code NEEDED} entries, so it cannot even be loaded without
+     * them. {@code tools/fetch_lwjgl2_natives.py} puts them there at build time, pinned to
+     * {@code tools/renderer-lock.json}.
+     */
+    public static final String LWJGL2_PACKAGED_NATIVES = "lwjgl2";
 
     /** One release asset of the LWJGL 2 build, with the digest GitHub publishes for it. */
     public static final class Asset {

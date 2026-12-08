@@ -2,5 +2,16 @@
   "repository": "MojoLauncher/LTW",
   "commit": "3f1f4df6c80c925ea34067b1d943a84acce0184d",
   "checked_at": "2026-11-06",
-  "previous_commit": "2f4dbaaa2494a9fe73d78dda859301b5c060fdd3"
+  "previous_commit": "2f4dbaaa2494a9fe73d78dda859301b5c060fdd3",
+  "lwjgl2NativesCommit": "bf01b1b05c417b55cffc04d85dbc3a9cfa3b93df",
+  "lwjgl2Natives": {
+    "arm64-v8a/libglfw.so": "c72b725cfd3e753d2fa089feff28ee404ba5d2d3b9a69fc8901a9f8b4e959722",
+    "arm64-v8a/libjawt.so": "3db62ba4c825b018a04ad00f5c11db6cc192909274cdc1495438380353dd0262",
+    "armeabi-v7a/libglfw.so": "1d9b53ec36de3919b630b4cc6e39cce0d8bc67860dcd3869944e47d19d573d73",
+    "armeabi-v7a/libjawt.so": "a71b617eb81ee6e3dc20377383d5bb6b38d0599cf8ce104abf338a0e5c5b8b5d",
+    "x86/libglfw.so": "8d18ccbcbc3b2f2a775f62d8fd13a12fce3c2d4ccae04134944d98a57ed40ebb",
+    "x86/libjawt.so": "7f5e90b1db11fe01f61e9075ab512e7149f6089ccf989173285506a30c1e9124",
+    "x86_64/libglfw.so": "164adb5830ab454e3bf53ba82fa0563c533e5bd66628943ef18852ed4b84f137",
+    "x86_64/libjawt.so": "635bca0e6ea82a653936ff2db2fc956c80cb1f37f529c6db1b4c79a70491ed41"
+  }
 }

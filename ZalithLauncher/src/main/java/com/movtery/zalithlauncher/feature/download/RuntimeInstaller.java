@@ -39,6 +39,17 @@ public final class RuntimeInstaller {
         void unpack(File archive, File destination) throws IOException;
     }
 
+    /** The support libraries {@code liblwjgl.so} links against but upstream does not publish. */
+    public static final String[] LWJGL2_SUPPORT_NATIVES = {"libglfw.so", "libjawt.so"};
+
+    /** Reads the packaged assets for {@link #unpackPackagedNatives}, so this class stays Android-free. */
+    public interface AssetVerifier {
+        /** SHA-256 of the named asset, or null when the APK does not carry it. */
+        String digestOf(String asset) throws IOException;
+        /** Copies the named asset to {@code target}. */
+        void copy(String asset, File target) throws IOException;
+    }
+
     /** Result of an LWJGL 2 install: the jars to put on the classpath and the native directory. */
     public static final class Lwjgl2Layout {
         public final File directory;
@@ -248,7 +259,8 @@ public final class RuntimeInstaller {
      * the release manifest published before it is kept.
      */
     public static Lwjgl2Layout installLwjgl2(File gameHome, String abiName, List<LwjglSelection.Asset> assets,
-                                            List<File> downloaded, File nativeArchive) throws IOException {
+                                            List<File> downloaded, File nativeArchive,
+                                            AssetVerifier packaged) throws IOException {
         if (abiName == null) throw new IOException("Unknown APK ABI");
         File directory = new File(gameHome, LwjglSelection.LWJGL2_DIRECTORY);
         File natives = new File(directory, LwjglSelection.LWJGL2_NATIVES_DIRECTORY);
@@ -277,6 +289,11 @@ public final class RuntimeInstaller {
         }
         if (nativeDigest == null) throw new IOException("The LWJGL 2 native archive was not downloaded");
         extractNatives(nativeArchive, abiName, natives);
+        // The upstream jar only carries liblwjgl{,64}.so; libglfw.so and libjawt.so come from the APK
+        // (see tools/fetch_lwjgl2_natives.py), because the release does not publish them.
+        File support = packaged == null ? null : unpackPackagedNatives(
+                LwjglSelection.LWJGL2_PACKAGED_NATIVES + "/" + abiName, new File(directory, ".natives"), packaged);
+        if (support != null) copyPackagedNatives(support, natives);
         File glfw = new File(natives, "libglfw.so");
         if (!glfw.isFile()) throw new IOException("The LWJGL 2 natives have no libglfw.so for " + abiName);
         Lwjgl2Layout layout = new Lwjgl2Layout(directory, jars, natives, glfw);
@@ -284,7 +301,74 @@ public final class RuntimeInstaller {
         // The marker is written last: an interrupted install is simply repeated on the next start.
         Files.write(new File(directory, "version").toPath(),
                 LwjglSelection.LWJGL2_VERSION.getBytes(StandardCharsets.UTF_8));
+        // Only needed until the natives are in place; the checks above already read them.
+        File temporary = new File(directory, ".natives");
+        if (temporary.isDirectory()) {
+            File[] leftovers = temporary.listFiles();
+            if (leftovers != null) for (File leftover : leftovers) leftover.delete();
+            temporary.delete();
+        }
         return layout;
+    }
+
+    /**
+     * Extracts the LWJGL 2 support libraries this APK packages for the current ABI.
+     *
+     * <p>They live in {@code assets/lwjgl2/<abi>/} (fetched at build time, see
+     * {@link LwjglSelection#LWJGL2_PACKAGED_NATIVES}) and are checked against the digests recorded
+     * there before any of them is written, so a corrupted or mismatched APK fails with a clear error
+     * instead of a dlopen failure inside the game.
+     *
+     * @param verifier reads an asset and returns its SHA-256, or null when it does not exist
+     * @return the directory holding the verified files
+     */
+    public static File unpackPackagedNatives(String assetDirectory, File destination,
+                                             AssetVerifier verifier) throws IOException {
+        if (!destination.isDirectory() && !destination.mkdirs() && !destination.isDirectory()) {
+            throw new IOException("Cannot create " + destination);
+        }
+        int copied = 0;
+        for (String name : LWJGL2_SUPPORT_NATIVES) {
+            String asset = assetDirectory + "/" + name;
+            String expected = verifier.digestOf(asset + ".sha256");
+            if (expected == null) continue;
+            File target = new File(destination, name);
+            verifier.copy(asset, target);
+            String actual = VerifiedDownload.sha256(target);
+            if (!actual.equalsIgnoreCase(expected.trim())) {
+                target.delete();
+                throw new IOException(name + " does not match its recorded digest");
+            }
+            copied++;
+        }
+        if (copied != LWJGL2_SUPPORT_NATIVES.length) {
+            throw new IOException("This build has no LWJGL 2 support libraries for its ABI");
+        }
+        return destination;
+    }
+
+    /**
+     * Copies the LWJGL 2 support libraries next to the downloaded ones.
+     *
+     * <p>{@code liblwjgl.so} links against {@code libglfw.so} and {@code libjawt.so}; upstream builds
+     * the first into the release jar and keeps the other two only in its source tree, so the APK
+     * ships them in {@code assets/lwjgl2/<abi>/} (see tools/fetch_lwjgl2_natives.py). Copying rather
+     * than adding them to {@code jniLibs} keeps this {@code libjawt.so} away from the launcher's own,
+     * and lets the verifier check it before anything is copied. Missing files are not an error here:
+     * the layout check below reports the install as unusable.
+     */
+    public static int copyPackagedNatives(File packagedNatives, File natives) throws IOException {
+        if (packagedNatives == null || !packagedNatives.isDirectory()) return 0;
+        File[] files = packagedNatives.listFiles();
+        if (files == null) return 0;
+        int copied = 0;
+        for (File file : files) {
+            if (!file.isFile() || !file.getName().endsWith(".so")) continue;
+            Files.copy(file.toPath(), new File(natives, file.getName()).toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            copied++;
+        }
+        return copied;
     }
 
     /**
