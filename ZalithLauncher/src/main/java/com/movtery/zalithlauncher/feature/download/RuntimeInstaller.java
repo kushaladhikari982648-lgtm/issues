@@ -234,32 +234,6 @@ public final class RuntimeInstaller {
     }
 
     /**
-     * Unpacks a runtime component that is packed as an xz-compressed tar
-     * ({@code components/jre-<n>/universal.tar.xz} and {@code bin-<token>.tar.xz} in the APK).
-     *
-     * <p>Same layout as {@link #extractRuntimeZip} accepts from the download: the universal archive
-     * holds the shared files, the per-CPU archive the JVM binaries. Extracting from the APK needs no
-     * device, so the installation rules stay testable.
-     */
-    public static void unpackRuntimeComponents(InputStream universal, InputStream platformBins, EntrySink tarSink,
-                                               File staging) throws IOException {
-        if (!staging.isDirectory() && !staging.mkdirs()) throw new IOException("Cannot create " + staging);
-        File universalFile = new File(staging.getParentFile(), staging.getName() + ".universal.tar.xz");
-        File binsFile = new File(staging.getParentFile(), staging.getName() + ".bins.tar.xz");
-        try {
-            copy(universal, universalFile);
-            tarSink.unpack(universalFile, staging);
-            copy(platformBins, binsFile);
-            tarSink.unpack(binsFile, staging);
-        } finally {
-            //noinspection ResultOfMethodCallIgnored
-            universalFile.delete();
-            //noinspection ResultOfMethodCallIgnored
-            binsFile.delete();
-        }
-    }
-
-    /**
      * Writes the {@code pojav_version} marker of an installed archive, the way the bundled runtimes
      * get one: it lets {@code MultiRTUtils.readInternalRuntimeVersion} compare archives later instead
      * of treating a downloaded runtime as an outdated bundle and unpacking over it on every start.
