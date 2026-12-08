@@ -46,7 +46,8 @@ object RuntimeManager {
 
     private val client: OkHttpClient by lazy { UrlManager.createOkHttpClient() }
 
-    interface Progress {
+    /** Progress of a download; a Kotlin lambda can be passed directly, so it must stay a fun interface. */
+    fun interface Progress {
         fun onProgress(text: String, downloaded: Long, total: Long)
     }
 
