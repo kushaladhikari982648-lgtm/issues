@@ -162,6 +162,26 @@ public final class Tools {
         return new File(version.getVersionPath(), version.getVersionName() + ".jar").getAbsolutePath();
     }
 
+    /**
+     * Classpath of the downloaded Android LWJGL 2 build, or null when it is not usable. Read from
+     * disk on every call so a download that finished in this launch is picked up.
+     */
+    public static String getLwjgl2ClassPath() {
+        File directory = new File(PathManager.DIR_GAME_HOME, com.movtery.zalithlauncher.launch.LwjglSelection.LWJGL2_DIRECTORY);
+        // The jars alone cannot start a game: the upstream natives need the launcher-side GLFW bridge
+        // (see LwjglSelection.LWJGL2_BRIDGE_JAR). Without it, report "not usable" instead of letting
+        // the game die in native code.
+        File bridge = new File(directory, com.movtery.zalithlauncher.launch.LwjglSelection.LWJGL2_BRIDGE_JAR);
+        if (!bridge.isFile()) return null;
+        StringBuilder builder = new StringBuilder(bridge.getAbsolutePath());
+        for (String name : com.movtery.zalithlauncher.launch.LwjglSelection.LWJGL2_JARS) {
+            File jar = new File(directory, name);
+            if (!jar.isFile()) return null;
+            builder.append(':').append(jar.getAbsolutePath());
+        }
+        return builder.toString();
+    }
+
     public static String getLWJGL3ClassPath() {
         StringBuilder libStr = new StringBuilder();
         File lwjgl3Folder = new File(PathManager.DIR_GAME_HOME, "lwjgl3");
@@ -604,6 +624,7 @@ public final class Tools {
 
             if (libName.contains("org.lwjgl") ||
                 libName.contains("jinput-platform") ||
+                libName.contains("net.java.jinput") ||
                 libName.contains("twitch-platform")
             ) {
                 Logging.d(InfoDistributor.LAUNCHER_NAME, "Ignored unusable dependency: " + libName);

@@ -11,6 +11,8 @@ import com.movtery.zalithlauncher.event.single.AccountUpdateEvent
 import com.movtery.zalithlauncher.feature.accounts.AccountType
 import com.movtery.zalithlauncher.feature.accounts.AccountUtils
 import com.movtery.zalithlauncher.feature.accounts.AccountsManager
+import com.movtery.zalithlauncher.feature.download.RuntimeInstallPrompt
+import com.movtery.zalithlauncher.feature.download.RuntimeManager
 import com.movtery.zalithlauncher.feature.log.Logging
 import com.movtery.zalithlauncher.feature.version.Version
 import com.movtery.zalithlauncher.renderer.Renderers
@@ -22,6 +24,7 @@ import com.movtery.zalithlauncher.ui.dialog.LifecycleAwareTipDialog
 import com.movtery.zalithlauncher.ui.dialog.TipDialog
 import com.movtery.zalithlauncher.utils.ZHTools
 import com.movtery.zalithlauncher.utils.http.NetworkUtils
+import com.movtery.zalithlauncher.utils.runtime.RuntimeDownloadPlan
 import com.movtery.zalithlauncher.utils.stringutils.StringUtils
 import net.kdt.pojavlaunch.Architecture
 import net.kdt.pojavlaunch.MinecraftGLSurface
@@ -145,6 +148,110 @@ class LaunchGame {
             return true
         }
 
+        /**
+         * Makes sure a Java runtime built for this APK's process ABI is installed. Nothing is
+         * downloaded when the bundled (or an imported) runtime already fits; when nothing fits, the
+         * matching upstream runtime is downloaded with a progress dialog, and the launch stops with an
+         * explanation if that is not possible.
+         *
+         * @return false when the launch must stop
+         */
+        private fun ensureJavaRuntime(activity: AppCompatActivity, version: JMinecraftVersionList.Version): Boolean {
+            val requiredJava = version.javaVersion?.majorVersion ?: 8
+            val plan = RuntimeManager.checkJavaRuntime(requiredJava)
+            Logger.appendToLog("Info: " + RuntimeDownloadPlan.describe(requiredJava, RuntimeManager.processArch(), plan))
+            if (!plan.needsDownload()) {
+                if (plan.reason == RuntimeDownloadPlan.Reason.UNSUPPORTED) {
+                    return showLaunchError(activity, activity.getString(
+                        R.string.game_runtime_unavailable, plan.javaVersion,
+                        Architecture.archAsString(Tools.DEVICE_ARCHITECTURE)
+                    ))
+                }
+                return true
+            }
+            if (!NetworkUtils.isNetworkAvailable(activity)) {
+                return showLaunchError(activity, activity.getString(
+                    R.string.runtime_download_no_network, plan.javaVersion,
+                    Architecture.archAsString(Tools.DEVICE_ARCHITECTURE)
+                ))
+            }
+            val install = RuntimeInstallPrompt(activity, plan.javaVersion, false)
+            if (!install.confirm()) return false
+            return try {
+                val runtimeName = RuntimeManager.installPlannedRuntime(plan) { text, downloaded, total ->
+                    install.update(text, downloaded, total)
+                }
+                install.done()
+                Logger.appendToLog("Info: Installed the ${Architecture.archAsString(Tools.DEVICE_ARCHITECTURE)} " +
+                    "runtime as $runtimeName")
+                true
+            } catch (e: Throwable) {
+                Logging.e("LaunchGame", Tools.printToString(e))
+                install.done()
+                showLaunchError(activity, activity.getString(R.string.runtime_download_failed, e.message ?: ""))
+            }
+        }
+
+        /**
+         * Offers the Android LWJGL 2 build when the version uses the LWJGL 2 API and it is not
+         * installed yet. This never blocks the launch: without it the game keeps the old path
+         * (LWJGL 3 + lwjglx's compatibility layer), with it, the old mod loaders get a real LWJGL 2.
+         */
+        private fun ensureLwjgl2(
+            activity: AppCompatActivity,
+            version: JMinecraftVersionList.Version,
+            minecraftVersion: Version
+        ): Boolean {
+            val api = LwjglSelection.detectApi(
+                version.libraries?.joinToString("\n") { it?.name ?: "" } ?: "",
+                version.id ?: minecraftVersion.getVersionName()
+            )
+            if (api != LwjglSelection.Api.LWJGL2 || RuntimeManager.isLwjgl2Installed()) return true
+            if (!NetworkUtils.isNetworkAvailable(activity)) {
+                Logger.appendToLog("Warning: LWJGL 2 is not installed and cannot be downloaded now; " +
+                        "this launch keeps the LWJGL 3 compatibility layer")
+                return true
+            }
+            val install = RuntimeInstallPrompt(activity, -1, true)
+            if (!install.confirm()) {
+                Logger.appendToLog("Info: LWJGL 2 download skipped; keeping the LWJGL 3 compatibility layer")
+                return true
+            }
+            return try {
+                RuntimeManager.installLwjgl2 { text, downloaded, total -> install.update(text, downloaded, total) }
+                install.done()
+                // The download is kept for the launch path that can use it; until the launcher-side
+                // GLFW bridge ships, Tools.getLwjgl2ClassPath() still reports "not usable" and this
+                // launch runs on LWJGL 3 + lwjglx (see LwjglSelection.LWJGL2_BRIDGE_JAR).
+                Logger.appendToLog(if (Tools.getLwjgl2ClassPath() != null) {
+                    LwjglSelection.describe(LwjglSelection.Generation.LWJGL_2, api)
+                } else {
+                    "Info: LWJGL 2 files are ready; this build has no launcher-side GLFW bridge yet, " +
+                            "so the launch keeps LWJGL 3 + lwjglx"
+                })
+                true
+            } catch (e: Throwable) {
+                // A failed download must not stop a game that can still run on LWJGL 3.
+                Logging.e("LaunchGame", Tools.printToString(e))
+                install.done()
+                Logger.appendToLog("Warning: LWJGL 2 install failed (${e.message}); " +
+                        "this launch keeps the LWJGL 3 compatibility layer")
+                true
+            }
+        }
+
+        /** Shows an error and reports whether the launch may continue (never) or must stop. */
+        private fun showLaunchError(activity: AppCompatActivity, message: String?): Boolean {
+            val builder = TipDialog.Builder(activity)
+                .setTitle(R.string.generic_error)
+                .setMessage(message)
+                .setWarning()
+                .setCenterMessage(false)
+                .setShowCancel(false)
+            LifecycleAwareTipDialog.haltOnDialog(activity.lifecycle, builder)
+            return false
+        }
+
         @Throws(Throwable::class)
         @JvmStatic
         fun runGame(activity: AppCompatActivity, minecraftVersion: Version, version: JMinecraftVersionList.Version) {
@@ -165,6 +272,14 @@ class LaunchGame {
                 ModernOptionsFiles.repairGameDir(
                     minecraftVersion.getGameDir(), AllSettings.forceVsync.getValue())
             }
+
+            // A device only runs a JVM whose bitness matches the APK process, so make sure there is a
+            // runtime built for this ABI before anything is started (a game needing Java 11, or a
+            // runtime left over from the other APK ABI, has none).
+            if (!ensureJavaRuntime(activity, version)) return
+            // Pre-1.13 versions use the LWJGL 2 API: download the Android LWJGL 2 build on first use
+            // instead of falling back to the lwjglx compatibility layer (see LwjglSelection).
+            if (!ensureLwjgl2(activity, version, minecraftVersion)) return
 
             var account = AccountsManager.currentAccount!!
             if (minecraftVersion.offlineAccountLogin) {

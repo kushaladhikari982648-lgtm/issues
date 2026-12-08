@@ -227,6 +227,11 @@ public final class JREUtils {
             }
         } catch (Throwable ignored) {
         }
+        // The downloaded LWJGL 2 build: its liblwjgl.so links against libglfw.so, which lives next to it.
+        File lwjgl2Natives = new File(new File(PathManager.DIR_GAME_HOME,
+                com.movtery.zalithlauncher.launch.LwjglSelection.LWJGL2_DIRECTORY),
+                com.movtery.zalithlauncher.launch.LwjglSelection.LWJGL2_NATIVES_DIRECTORY);
+        if (lwjgl2Natives.isDirectory()) ldLibraryPath.append(lwjgl2Natives.getAbsolutePath()).append(":");
         ldLibraryPath.append(DIR_NATIVE_LIB);
         LD_LIBRARY_PATH = ldLibraryPath.toString();
     }

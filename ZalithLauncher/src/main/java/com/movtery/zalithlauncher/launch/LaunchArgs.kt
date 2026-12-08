@@ -6,6 +6,7 @@ import com.movtery.zalithlauncher.InfoDistributor
 import com.movtery.zalithlauncher.feature.accounts.AccountUtils
 import com.movtery.zalithlauncher.feature.customprofilepath.ProfilePathHome
 import com.movtery.zalithlauncher.feature.customprofilepath.ProfilePathHome.Companion.getLibrariesHome
+import com.movtery.zalithlauncher.feature.download.RuntimeManager
 import com.movtery.zalithlauncher.feature.version.Version
 import com.movtery.zalithlauncher.utils.ZHTools
 import com.movtery.zalithlauncher.setting.AllSettings
@@ -31,6 +32,17 @@ class LaunchArgs(
     private val runtime: Runtime,
     private val launchClassPath: String
 ) {
+    /**
+     * Whether this launch runs on the downloaded Android LWJGL 2 build: the version calls the
+     * LWJGL 2 API (pre-1.13, see LwjglSelection.detectApi) *and* that build is installed. Without it
+     * the launch keeps the old path (LWJGL 3 with lwjglx's compatibility layer), so a failed or
+     * skipped download never blocks a game that used to start.
+     */
+    private val lwjgl2: Boolean = LwjglSelection.detectApi(
+        versionInfo.libraries?.joinToString("\n") { it?.name ?: "" } ?: "",
+        versionInfo.id ?: minecraftVersion.getVersionName()
+    ) == LwjglSelection.Api.LWJGL2 && Tools.getLwjgl2ClassPath() != null
+
     fun getAllArgs(): List<String> = getVmArgs() + getMainArgs()
 
     fun getVmArgs(): List<String> {
@@ -44,10 +56,22 @@ class LaunchArgs(
             versionInfo.plusJvmArgs?.let { pinnedArgs -> argsList.addAll(pinnedArgs) }
         }
         argsList.addAll(getMinecraftJVMArgs())
+        if (lwjgl2) {
+            // Where the Android LWJGL 2 build keeps its natives (LWJGL 2 loads them from this path and
+            // picks liblwjgl.so or liblwjgl64.so from os.arch), plus the ABI name its loader expects.
+            // JREUtils puts the same directory on LD_LIBRARY_PATH: liblwjgl.so links against libglfw.so.
+            argsList.add("-Dorg.lwjgl.librarypath=" +
+                    File(PathManager.DIR_GAME_HOME, LwjglSelection.LWJGL2_DIRECTORY).absolutePath +
+                    "/" + LwjglSelection.LWJGL2_NATIVES_DIRECTORY)
+            RuntimeManager.lwjgl2ArchProperty()?.let { argsList.add(it) }
+        }
         argsList.add("-cp")
         // Minecraft 26.3+ (SDL3) gets LWJGL 3.4.1 instead of the launcher's LWJGL 3.3.6 + GLFW stub, and so do the
         // GLFW versions that need LWJGL 3.4.1 (26.2, see SdlSupport.usesLwjgl341WithGlfw), with the GLFW stub
         val lwjglClassPath = when {
+            // Pre-1.13 versions call the LWJGL 2 API: they run on the downloaded Android LWJGL 2 build
+            // (see LwjglSelection), not on lwjglx's emulation of it on top of LWJGL 3.
+            lwjgl2 -> Tools.getLwjgl2ClassPath() ?: ""
             MinecraftGLSurface.sdlVersion -> SdlSupport.getClassPath()
             // VulkanMod's own binding is LWJGL 3.3.3: running it on 3.3.6/3.4.1 is the NoSuchFieldError crash,
             // so those launches take the launcher's 3.3.3 component (see SdlSupport.prepareVulkanMod).
@@ -55,7 +79,7 @@ class LaunchArgs(
             SdlSupport.lwjgl341Glfw -> SdlSupport.getGlfwClassPath()
             else -> Tools.getLWJGL3ClassPath()
         }
-        argsList.add("$lwjglClassPath:$launchClassPath")
+        argsList.add(if (lwjglClassPath.isEmpty()) launchClassPath else "$lwjglClassPath:$launchClassPath")
 
         if (runtime.javaVersion > 8) {
             argsList.add("--add-exports")

@@ -479,6 +479,33 @@
     <string name="setting_deadzone_scale_desc">Increase this option if the joystick drifts</string>
     <string name="setting_java_multirt_title">Runtime Environment Manager</string>
     <string name="setting_java_multirt_desc">Manage installed Java Runtime Environments</string>
+
+    <!-- Java runtime / LWJGL download (the build the device can actually run) -->
+    <string name="setting_category_runtime">Runtime and LWJGL</string>
+    <string name="setting_runtime_device_title">Detected device build</string>
+    <string name="setting_runtime_device_desc">The Java runtime and LWJGL must match this. A 64-bit phone running the 32-bit APK uses 32-bit ones.</string>
+    <string name="runtime_detect_summary">%1$s (%2$d-bit process)</string>
+    <string name="runtime_detect_32bit_apk_on_64bit_phone">%1$s - this is the 32-bit APK on a 64-bit phone, so only 32-bit runtimes can be used. Install the arm64 APK for 64-bit runtimes and more memory.</string>
+    <string name="setting_runtime_download_title">Download Java runtime</string>
+    <string name="setting_runtime_download_desc">Fetches the build for this device when no installed runtime fits the game</string>
+    <string name="setting_lwjgl2_title">Download legacy LWJGL 2</string>
+    <string name="setting_lwjgl2_desc">Minecraft 1.12.2 and older run on the real LWJGL 2 instead of the lwjglx layer. Downloaded on first use.</string>
+    <string name="setting_lwjgl2_installed">Downloaded (used by 1.12.2 and older)</string>
+    <string name="setting_lwjgl2_missing">Not downloaded yet - those versions keep the LWJGL 3 compatibility layer</string>
+    <string name="setting_lwjgl2_busy">Downloading LWJGL 2…</string>
+    <string name="setting_lwjgl2_not_ready">The LWJGL 2 files are downloaded, but this build does not ship the launcher-side GLFW bridge yet, so 1.12.2 and older still run on the LWJGL 3 compatibility layer.</string>
+    <string name="runtime_download_title">Runtime needed</string>
+    <string name="runtime_download_message">This game needs Java %1$d, and no installed runtime is built for this device. Download the matching Android runtime (about 30 MB)?</string>
+    <string name="runtime_download_start">Download</string>
+    <string name="runtime_download_no_network">No Java %1$d runtime for this %2$s device is installed, and there is no network connection to download one. Connect to the internet and start the game again.</string>
+    <string name="runtime_download_failed">The Java runtime could not be installed: %1$s</string>
+    <string name="lwjgl2_download_message">This Minecraft version uses the LWJGL 2 API. Download the Android LWJGL 2 build (about 1.5 MB)? It replaces the LWJGL 3 compatibility layer for version 1.12.2 and older once the launcher ships its GLFW bridge.</string>
+    <string name="lwjgl2_download_failed">LWJGL 2 could not be installed: %1$s</string>
+    <string name="lwjgl2_download_done">LWJGL 2 is installed</string>
+    <string name="runtime_download_done">Java %1$d is installed</string>
+    <string name="runtime_download_progress">Downloading %1$s</string>
+    <string name="runtime_download_none">No downloadable runtime is published for this device build</string>
+    <string name="runtime_download_all_installed">All runtimes for this device are already installed</string>
     <string name="setting_java_select_runtime_title">Select Runtime Before Execution</string>
     <string name="setting_java_select_runtime_desc">The Java runtime environment to be used before entering the execution environment</string>
     <string name="setting_java_select_runtime_ask_me">Let me choose temporarily</string>

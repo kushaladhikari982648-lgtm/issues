@@ -6,12 +6,20 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
 import com.movtery.anim.AnimPlayer
 import com.movtery.anim.animations.Animations
 import com.movtery.zalithlauncher.R
 import com.movtery.zalithlauncher.databinding.SettingsFragmentGameBinding
+import com.movtery.zalithlauncher.feature.download.RuntimeManager
+import com.movtery.zalithlauncher.feature.log.Logging
+import com.movtery.zalithlauncher.ui.dialog.TipDialog
+import com.movtery.zalithlauncher.feature.download.RuntimeInstallPrompt
 import com.movtery.zalithlauncher.setting.AllSettings
 import com.movtery.zalithlauncher.task.TaskExecutors
+import com.movtery.zalithlauncher.utils.http.NetworkUtils
 import com.movtery.zalithlauncher.ui.fragment.settings.wrapper.BaseSettingsWrapper
 import com.movtery.zalithlauncher.ui.fragment.settings.wrapper.EditTextSettingsWrapper
 import com.movtery.zalithlauncher.ui.fragment.settings.wrapper.ListSettingsWrapper
@@ -87,6 +95,15 @@ class GameSettingsFragment : AbstractSettingsFragment(R.layout.settings_fragment
             binding.setGameLanguageValue,
             R.array.all_game_language, R.array.all_game_language_value
         )
+
+        // Device build (32/64-bit process ABI) and the one-time runtime downloads it needs. The
+        // launch path downloads automatically; these rows let a user do it ahead of time and see
+        // what the device can run.
+        binding.runtimeDeviceValue.text = RuntimeManager.deviceSummary(context)
+        binding.runtimeDownloadValue.text = runtimeDownloadStatus()
+        binding.lwjgl2Value.text = lwjgl2Status()
+        binding.runtimeDownloadLayout.setOnClickListener { downloadRuntime(context) }
+        binding.lwjgl2Layout.setOnClickListener { downloadLwjgl2(context) }
 
         BaseSettingsWrapper(
             context,
@@ -258,5 +275,102 @@ class GameSettingsFragment : AbstractSettingsFragment(R.layout.settings_fragment
     private fun updateGameMenuMemoryText() {
         val text = "${AllSettings.gameMenuMemoryText.getValue()} 0MB/0MB"
         binding.gameMenuPreview.memoryText.text = text.trim()
+    }
+
+    /** What the download row would fetch: the missing runtime for this device, or "up to date". */
+    private fun runtimeDownloadStatus(): String {
+        val versions = RuntimeManager.availableJavaVersions()
+        if (versions.isEmpty()) return requireContext().getString(R.string.runtime_download_none)
+        val missing = versions.filter { !RuntimeManager.hasRuntime(it) }
+        return if (missing.isEmpty()) requireContext().getString(R.string.runtime_download_all_installed)
+        else missing.joinToString(", ") { "Java $it" }
+    }
+
+    private fun lwjgl2Status(): String = requireContext().getString(
+        when {
+            // Downloaded files alone cannot run a game: the classpath also needs the launcher-side
+            // GLFW bridge (see LwjglSelection.LWJGL2_BRIDGE_JAR), and Tools reports that honestly.
+            Tools.getLwjgl2ClassPath() != null -> R.string.setting_lwjgl2_installed
+            RuntimeManager.isLwjgl2Installed() -> R.string.setting_lwjgl2_not_ready
+            else -> R.string.setting_lwjgl2_missing
+        }
+    )
+
+    private fun downloadRuntime(context: Context) {
+        val missing = RuntimeManager.availableJavaVersions().filter { !RuntimeManager.hasRuntime(it) }
+        if (missing.isEmpty()) {
+            Toast.makeText(context, R.string.runtime_download_all_installed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!NetworkUtils.isNetworkAvailable(context)) {
+            Toast.makeText(context, R.string.generic_no_network, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = missing.map { "Java $it" }.toTypedArray()
+        AlertDialog.Builder(context, R.style.CustomAlertDialogTheme)
+            .setTitle(R.string.setting_runtime_download_title)
+            .setItems(labels) { _, which -> installRuntime(context, missing[which]) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun installRuntime(context: Context, javaVersion: Int) {
+        val prompt = RuntimeInstallPrompt(requireActivity() as AppCompatActivity, javaVersion, false)
+        // The download blocks: run it off the UI thread, report when it ends.
+        TaskExecutors.getDefault().execute {
+            try {
+                val name = RuntimeManager.installJavaVersion(javaVersion) { text, downloaded, total ->
+                    prompt.update(text, downloaded, total)
+                }
+                TaskExecutors.runInUIThread {
+                    prompt.done()
+                    binding.runtimeDownloadValue.text = runtimeDownloadStatus()
+                    Toast.makeText(context, context.getString(R.string.runtime_download_done, javaVersion), Toast.LENGTH_SHORT).show()
+                }
+                Logging.i("GameSettings", "Installed runtime $name")
+            } catch (e: Throwable) {
+                TaskExecutors.runInUIThread {
+                    prompt.done()
+                    TipDialog.Builder(context)
+                        .setTitle(R.string.generic_error)
+                        .setMessage(context.getString(R.string.runtime_download_failed, e.message ?: ""))
+                        .setWarning()
+                        .showDialog()
+                }
+            }
+        }
+    }
+
+    private fun downloadLwjgl2(context: Context) {
+        if (RuntimeManager.isLwjgl2Installed()) {
+            Toast.makeText(context, R.string.setting_lwjgl2_installed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!NetworkUtils.isNetworkAvailable(context)) {
+            Toast.makeText(context, R.string.generic_no_network, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val prompt = RuntimeInstallPrompt(requireActivity() as AppCompatActivity, -1, true)
+        binding.lwjgl2Value.setText(R.string.setting_lwjgl2_busy)
+        TaskExecutors.getDefault().execute {
+            try {
+                RuntimeManager.installLwjgl2 { text, downloaded, total -> prompt.update(text, downloaded, total) }
+                TaskExecutors.runInUIThread {
+                    prompt.done()
+                    binding.lwjgl2Value.text = lwjgl2Status()
+                    Toast.makeText(context, R.string.lwjgl2_download_done, Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Throwable) {
+                TaskExecutors.runInUIThread {
+                    prompt.done()
+                    binding.lwjgl2Value.text = lwjgl2Status()
+                    TipDialog.Builder(context)
+                        .setTitle(R.string.generic_error)
+                        .setMessage(context.getString(R.string.lwjgl2_download_failed, e.message ?: ""))
+                        .setWarning()
+                        .showDialog()
+                }
+            }
+        }
     }
 }
