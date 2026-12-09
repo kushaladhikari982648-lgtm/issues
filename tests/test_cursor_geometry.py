@@ -61,6 +61,12 @@ class CursorGeometryTests(unittest.TestCase):
         self.assertNotIn('import androidx', self.geometry)
         self.assertIn('public final class CursorGeometry', self.geometry)
 
+    def test_jvm_test_imports_the_package_class(self):
+        # CursorGeometry lives in a named package while the test is in the default one: without the import
+        # javac fails with "cannot find symbol", which is how this was caught once already.
+        jvm_test = (ROOT / 'tests/java/CursorGeometryTest.java').read_text(encoding='utf-8')
+        self.assertIn('import net.kdt.pojavlaunch.customcontrols.mouse.CursorGeometry;', jvm_test)
+
     def test_ci_runs_the_jvm_test(self):
         workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
         self.assertIn('CursorGeometry.java tests/java/CursorGeometryTest.java', workflow)

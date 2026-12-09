@@ -1,3 +1,5 @@
+import net.kdt.pojavlaunch.customcontrols.mouse.CursorGeometry;
+
 /**
  * The virtual mouse pointer's geometry, run on a plain JVM by CompatibilityChecks.
  *
@@ -69,8 +71,7 @@ public final class CursorGeometryTest {
         check("a shrinking span still clamps the position", clamped == 810f, clamped);
 
         if (failures > 0) {
-            System.out.println("CursorGeometryTest: " + failures + " failure(s)");
-            System.exit(1);
+            throw new AssertionError("CursorGeometryTest: " + failures + " failure(s)");
         }
         System.out.println("CursorGeometryTest: OK");
     }
