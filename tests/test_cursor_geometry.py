@@ -63,6 +63,18 @@ class CursorGeometryTests(unittest.TestCase):
         self.assertIn('spanX() / 2f', enable)
         self.assertIn('spanY() / 2f', enable)
 
+    def test_position_is_reclamped_when_the_span_changes(self):
+        # Rotation, a resolution change or a new pointer size can leave the stored position outside the new
+        # span; the next drag would then appear to do nothing.
+        self.assertIn('protected void onSizeChanged(int w, int h, int oldw, int oldh)', self.touchpad)
+        self.assertIn('clampPointerToSpan();', self.touchpad)
+        clamp = re.search(r'private void clampPointerToSpan\(\)\s*\{(.*?)\n    \}', self.touchpad, re.S).group(1)
+        self.assertIn('CursorGeometry.move(mMouseX, 0f, spanX())', clamp)
+        self.assertIn('CursorGeometry.move(mMouseY, 0f, spanY())', clamp)
+        # A new drawable changes the glyph overflow that is part of the limit.
+        update = re.search(r'public void updateMouseDrawable\(\)\s*\{(.*?)\n    \}', self.touchpad, re.S).group(1)
+        self.assertIn('clampPointerToSpan();', update)
+
     def test_tapping_with_the_virtual_mouse_clicks_in_place(self):
         gui = (MOUSE / 'InGUIEventProcessor.java').read_text(encoding='utf-8')
         down = re.search(r'case MotionEvent\.ACTION_DOWN:(.*?)break;', gui, re.S).group(1)

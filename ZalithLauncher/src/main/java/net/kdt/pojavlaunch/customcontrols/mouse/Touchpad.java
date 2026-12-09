@@ -119,6 +119,7 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
         Dimension mousescale = ImageUtils.resizeWithRatio(width, height, AllSettings.getMouseScale().getValue());
         if (mousescale.width < 1 || mousescale.height < 1) return;
         mMousePointerDrawable.setBounds(0, 0, (int) (mousescale.width * 0.5), (int) (mousescale.height * 0.5));
+        invalidate();
     }
 
     public void updateMouseDrawable() {
@@ -131,12 +132,28 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
         }
         mMousePointerDrawable = drawable;
         updateMouseScale();
+        clampPointerToSpan();
     }
 
     @Override
     public void onGrabState(boolean isGrabbing) {
         post(()->updateGrabState(isGrabbing));
     }
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        // Rotation, split screen, or a new resolution or pointer size: an old position can be outside the
+        // new span, which looks exactly like a cursor that refuses to follow the finger.
+        clampPointerToSpan();
+    }
+
+    private void clampPointerToSpan() {
+        float clampedX = CursorGeometry.move(mMouseX, 0f, spanX());
+        float clampedY = CursorGeometry.move(mMouseY, 0f, spanY());
+        if (clampedX == mMouseX && clampedY == mMouseY) return;
+        placeMouseAt(clampedX, clampedY);
+    }
+
     private void updateGrabState(boolean isGrabbing) {
         if(!isGrabbing) {
             if(mDisplayState && getVisibility() != VISIBLE) _enable();
