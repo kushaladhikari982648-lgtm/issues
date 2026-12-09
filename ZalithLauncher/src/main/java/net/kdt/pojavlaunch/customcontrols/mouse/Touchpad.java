@@ -10,7 +10,9 @@ import android.view.View;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 
+import com.movtery.zalithlauncher.R;
 import com.movtery.zalithlauncher.setting.AllSettings;
 import com.movtery.zalithlauncher.setting.AllStaticSettings;
 import com.movtery.zalithlauncher.utils.ZHTools;
@@ -43,7 +45,8 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
     /** Enable the touchpad */
     private void _enable(){
         setVisibility(VISIBLE);
-        placeMouseAt(currentDisplayMetrics.widthPixels / 2f, currentDisplayMetrics.heightPixels / 2f);
+        // Centre of the span the pointer may move over, so it starts in the middle of the picture.
+        placeMouseAt(limitX() / 2f, limitY() / 2f);
     }
 
     /** Disable the touchpad and hides the mouse */
@@ -67,8 +70,14 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
         updateMousePosition();
     }
 
+    /**
+     * Sends the pointer to the game. {@link CallbackBridge#sendCursorPos} expects game-window coordinates,
+     * while {@link #mMouseX}/{@link #mMouseY} are view pixels, hence the scale factor.
+     */
     private void sendMousePosition() {
-        CallbackBridge.sendCursorPos((mMouseX * AllStaticSettings.scaleFactor), (mMouseY * AllStaticSettings.scaleFactor));
+        CallbackBridge.sendCursorPos(
+                CursorGeometry.toGameCoordinate(mMouseX, AllStaticSettings.scaleFactor),
+                CursorGeometry.toGameCoordinate(mMouseY, AllStaticSettings.scaleFactor));
     }
 
     private void updateMousePosition() {
@@ -81,6 +90,7 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (mMousePointerDrawable == null) return;
         canvas.translate(mMouseX, mMouseY);
         mMousePointerDrawable.draw(canvas);
     }
@@ -88,9 +98,6 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
     private void init(){
         // Setup mouse pointer
         updateMouseDrawable();
-        // For some reason it's annotated as Nullable even though it doesn't seem to actually
-        // ever return null
-        assert mMousePointerDrawable != null;
 
         updateMouseScale();
 
@@ -103,13 +110,26 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
     }
 
     public void updateMouseScale() {
-        Dimension mousescale = ImageUtils.resizeWithRatio(mMousePointerDrawable.getIntrinsicWidth(), mMousePointerDrawable.getIntrinsicHeight(),
-                AllSettings.getMouseScale().getValue());
+        if (mMousePointerDrawable == null) return;
+        int width = mMousePointerDrawable.getIntrinsicWidth();
+        int height = mMousePointerDrawable.getIntrinsicHeight();
+        // Some drawables (and a zero scale) report -1 or 0: keep the previous bounds instead of drawing a
+        // zero-sized pointer the player cannot see.
+        if (width <= 0 || height <= 0) return;
+        Dimension mousescale = ImageUtils.resizeWithRatio(width, height, AllSettings.getMouseScale().getValue());
+        if (mousescale.width < 1 || mousescale.height < 1) return;
         mMousePointerDrawable.setBounds(0, 0, (int) (mousescale.width * 0.5), (int) (mousescale.height * 0.5));
     }
 
     public void updateMouseDrawable() {
-        mMousePointerDrawable = ZHTools.customMouse(getContext());
+        // A custom cursor that Android cannot decode (or a file that was deleted since it was picked) makes
+        // ZHTools return no drawable at all; without this the touchpad draws nothing and later NPEs inside
+        // onDraw. Falling back to the built-in pointer keeps the cursor visible.
+        Drawable drawable = ZHTools.customMouse(getContext());
+        if (drawable == null) {
+            drawable = ContextCompat.getDrawable(getContext(), R.drawable.ic_mouse_pointer);
+        }
+        mMousePointerDrawable = drawable;
         updateMouseScale();
     }
 
@@ -133,23 +153,22 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
 
     @Override
     public void applyMotionVector(float x, float y) {
-        // The pointer lives in game-window coordinates (resolution scaling applied), so it must be clamped to
-        // that window: clamping to the raw display size froze the cursor away from the edges when the game
-        // renders above 100 % and let it leave the window below 100 %.
+        // The pointer is drawn and placed in view pixels, so it is moved and clamped in view pixels too.
+        // (It used to be clamped to the game window's size multiplied by the resolution scale, which is a
+        // third of the screen at 75 %: the cursor stopped well before the right and bottom edges.)
         float speed = AllSettings.getMouseSpeed().getValue() / 100f;
-        float maxX = windowWidth() * AllStaticSettings.scaleFactor;
-        float maxY = windowHeight() * AllStaticSettings.scaleFactor;
-        mMouseX = Math.max(0, Math.min(maxX, mMouseX + x * speed));
-        mMouseY = Math.max(0, Math.min(maxY, mMouseY + y * speed));
+        mMouseX = CursorGeometry.move(mMouseX, x * speed, limitX());
+        mMouseY = CursorGeometry.move(mMouseY, y * speed, limitY());
         updateMousePosition();
     }
 
-    private static float windowWidth() {
-        return CallbackBridge.windowWidth > 0 ? CallbackBridge.windowWidth : currentDisplayMetrics.widthPixels;
+    /** The view span to clamp to: the on-screen size, or the game window when it is larger (low scaling). */
+    private static float limitX() {
+        return CursorGeometry.limit(currentDisplayMetrics.widthPixels, CallbackBridge.windowWidth);
     }
 
-    private static float windowHeight() {
-        return CallbackBridge.windowHeight > 0 ? CallbackBridge.windowHeight : currentDisplayMetrics.heightPixels;
+    private static float limitY() {
+        return CursorGeometry.limit(currentDisplayMetrics.heightPixels, CallbackBridge.windowHeight);
     }
 
     @Override

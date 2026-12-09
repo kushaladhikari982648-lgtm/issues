@@ -162,6 +162,9 @@ jobs:
           # Highest refresh rate mode choice, FPS limit rule and the hardware-sized JVM profile
           javac --release 8 -d "$RUNNER_TEMP/perf-tests" ZalithLauncher/src/main/java/com/movtery/zalithlauncher/launch/PerformanceProfile.java ZalithLauncher/src/main/java/com/movtery/zalithlauncher/launch/FpsLimitStore.java ZalithLauncher/src/main/java/com/movtery/zalithlauncher/utils/platform/DisplayRefreshPolicy.java tests/java/PerformanceProfileTest.java
           java -cp "$RUNNER_TEMP/perf-tests" PerformanceProfileTest
+          # Virtual mouse pointer: it must reach the edges of the screen at any resolution scale
+          javac --release 8 -d "$RUNNER_TEMP/cursor-tests" ZalithLauncher/src/main/java/net/kdt/pojavlaunch/customcontrols/mouse/CursorGeometry.java tests/java/CursorGeometryTest.java
+          java -cp "$RUNNER_TEMP/cursor-tests" CursorGeometryTest
       - name: Test the VulkanMod LWJGL plan
         run: |
           # VulkanMod nests lwjgl-vulkan 3.3.3; LWJGL 3.3.5+ removed the UNSAFE field those structs read.
