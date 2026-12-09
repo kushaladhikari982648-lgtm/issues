@@ -19,9 +19,15 @@ public final class CursorGeometryTest {
         float scale = 0.75f;
         int window = Math.round(display * scale);
         float oldLimit = window * scale;
-        float limit = CursorGeometry.limit(display, window);
-        check("limit is the on-screen width, not the double-scaled window", limit == 1080f, limit);
+        float limit = CursorGeometry.limit(display, 0);
+        check("limit is the view width, not the double-scaled window", limit == 1080f, limit);
         check("the old formula really did stop short", oldLimit < display * 0.6f, oldLimit);
+        // And the other direction: above 100 % the game window is larger than the screen, and using it as the
+        // view-space limit let the pointer (and its clicks) run off the picture.
+        float at200 = CursorGeometry.limit(display, Math.round(display * 2f));
+        check("200 % rendering does not stretch the pointer span", at200 == 1080f, at200);
+        float at300 = CursorGeometry.limit(display, Math.round(display * 3f));
+        check("300 % rendering does not stretch the pointer span", at300 == 1080f, at300);
 
         // A full swipe to the right must reach the right edge, and not beyond it.
         float x = 0f;
@@ -35,8 +41,7 @@ public final class CursorGeometryTest {
         check("a long left swipe reaches the left edge", x == 0f, x);
 
         // Vertical span uses the height, so a portrait screen is not clamped to the width.
-        int windowHeight = Math.round(displayHeight * scale);
-        float limitY = CursorGeometry.limit(displayHeight, windowHeight);
+        float limitY = CursorGeometry.limit(displayHeight, 0);
         check("vertical limit is the screen height", limitY == 2340f, limitY);
         float y = 0f;
         for (int i = 0; i < 200; i++) y = CursorGeometry.move(y, 100f, limitY);
@@ -48,22 +53,28 @@ public final class CursorGeometryTest {
         // While unmeasured, the limit must not be 0 (that pinned the cursor at the corner).
         check("an unmeasured display still leaves a usable span", CursorGeometry.limit(1080, 0) == 1080f,
                 CursorGeometry.limit(1080, 0));
+        check("a laid-out view wins over the display fallback",
+                CursorGeometry.limit(900, 1080) == 900f, CursorGeometry.limit(900, 1080));
         check("a nonsense limit falls back to the display", CursorGeometry.limit(0, 0) == 1f,
                 CursorGeometry.limit(0, 0));
 
-        // Conversion to game coordinates happens once, at send time.
-        check("view x maps to the game window", CursorGeometry.toGameCoordinate(1080f, scale) == 810f,
-                CursorGeometry.toGameCoordinate(1080f, scale));
-        check("the centre maps to the game centre",
-                CursorGeometry.toGameCoordinate(540f, scale) == 405f,
-                CursorGeometry.toGameCoordinate(540f, scale));
+        // Conversion to game coordinates happens once, at send time, and never leaves the game window.
+        check("view x maps to the game window",
+                CursorGeometry.toGameCoordinate(540f, window, scale) == 405f,
+                CursorGeometry.toGameCoordinate(540f, window, scale));
         check("100 % scaling is the identity",
-                CursorGeometry.toGameCoordinate(1080f, 1f) == 1080f,
-                CursorGeometry.toGameCoordinate(1080f, 1f));
+                CursorGeometry.toGameCoordinate(1080f, 1080f, 1f) == 1079f,
+                CursorGeometry.toGameCoordinate(1080f, 1080f, 1f));
+        check("a position at the edge stays inside the game window",
+                CursorGeometry.toGameCoordinate(1080f, window, scale) == window - 1f,
+                CursorGeometry.toGameCoordinate(1080f, window, scale));
+        check("above 100 % the cursor still maps inside the window",
+                CursorGeometry.toGameCoordinate(1080f, 2160f, 2f) == 2159f,
+                CursorGeometry.toGameCoordinate(1080f, 2160f, 2f));
         check("a broken scale factor does not zero the cursor",
-                CursorGeometry.toGameCoordinate(500f, 0f) == 500f,
-                CursorGeometry.toGameCoordinate(500f, 0f));
-        float back = CursorGeometry.toViewPosition(CursorGeometry.toGameCoordinate(700f, scale), scale);
+                CursorGeometry.toGameCoordinate(500f, 0f, 0f) == 500f,
+                CursorGeometry.toGameCoordinate(500f, 0f, 0f));
+        float back = CursorGeometry.toViewPosition(CursorGeometry.toGameCoordinate(700f, 0f, scale), scale);
         check("conversion round-trips", Math.abs(back - 700f) < 0.01f, back);
 
         // A resolution change while the pointer sits near the old edge must not leave it outside the view.

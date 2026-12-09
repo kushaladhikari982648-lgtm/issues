@@ -45,8 +45,8 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
     /** Enable the touchpad */
     private void _enable(){
         setVisibility(VISIBLE);
-        // Centre of the span the pointer may move over, so it starts in the middle of the picture.
-        placeMouseAt(limitX() / 2f, limitY() / 2f);
+        // Centre of the picture, so it starts where the player expects it.
+        placeMouseAt(spanX() / 2f, spanY() / 2f);
     }
 
     /** Disable the touchpad and hides the mouse */
@@ -76,8 +76,8 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
      */
     private void sendMousePosition() {
         CallbackBridge.sendCursorPos(
-                CursorGeometry.toGameCoordinate(mMouseX, AllStaticSettings.scaleFactor),
-                CursorGeometry.toGameCoordinate(mMouseY, AllStaticSettings.scaleFactor));
+                CursorGeometry.toGameCoordinate(mMouseX, CallbackBridge.windowWidth, AllStaticSettings.scaleFactor),
+                CursorGeometry.toGameCoordinate(mMouseY, CallbackBridge.windowHeight, AllStaticSettings.scaleFactor));
     }
 
     private void updateMousePosition() {
@@ -162,13 +162,43 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
         updateMousePosition();
     }
 
-    /** The view span to clamp to: the on-screen size, or the game window when it is larger (low scaling). */
-    private static float limitX() {
-        return CursorGeometry.limit(currentDisplayMetrics.widthPixels, CallbackBridge.windowWidth);
+    /*
+     * Limits of the pointer glyph, which is drawn in view pixels. The pointer is drawn with its top-left at
+     * the position, so it is allowed to hang over the right/bottom edge by its own size instead of having its
+     * corner stop at the edge; below 100 % resolution it may also leave the visible picture a little, because
+     * the pointer itself then has to express game positions that are off-screen.
+     */
+    private float limitX() {
+        return spanX() + glyphWidth();
     }
 
-    private static float limitY() {
-        return CursorGeometry.limit(currentDisplayMetrics.heightPixels, CallbackBridge.windowHeight);
+    private float limitY() {
+        return spanY() + glyphHeight();
+    }
+
+    /** The visible span the pointer may be placed on (without the glyph's own overflow). */
+    private float spanX() {
+        return CursorGeometry.limit(getWidth(), currentDisplayMetrics.widthPixels);
+    }
+
+    private float spanY() {
+        return CursorGeometry.limit(getHeight(), currentDisplayMetrics.heightPixels);
+    }
+
+    private float glyphWidth() {
+        if (mMousePointerDrawable == null) return 0f;
+        return margin(mMousePointerDrawable.getIntrinsicWidth(), mMousePointerDrawable.getBounds().width());
+    }
+
+    private float glyphHeight() {
+        if (mMousePointerDrawable == null) return 0f;
+        return margin(mMousePointerDrawable.getIntrinsicHeight(), mMousePointerDrawable.getBounds().height());
+    }
+
+    /** How far the glyph itself extends past its position, so it stays fully reachable. */
+    private static float margin(int intrinsic, int drawn) {
+        int size = Math.max(intrinsic, drawn);
+        return size > 0 ? size : 0f;
     }
 
     @Override

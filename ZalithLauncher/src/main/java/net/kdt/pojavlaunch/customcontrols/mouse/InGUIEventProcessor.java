@@ -32,6 +32,8 @@ public class InGUIEventProcessor implements TouchEventProcessor {
         switch (motionEvent.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 mTracker.startTracking(motionEvent);
+                // With the virtual mouse on screen the touchpad owns the pointer position, so a tap must not
+                // jump the cursor to the touch point first: it clicks where the pointer already is.
                 if(!touchpadDisplayed()) {
                     sendTouchCoordinates(motionEvent.getX(), motionEvent.getY());
 
@@ -46,6 +48,7 @@ public class InGUIEventProcessor implements TouchEventProcessor {
                 int pointerIndex = mTracker.trackEvent(motionEvent);
                 if(pointerCount == 1 || AllSettings.getDisableGestures().getValue()) {
                     if(touchpadDisplayed()) {
+                        // Touchpad mode: one finger moves the pointer, two fingers scroll.
                         mTouchpad.applyMotionVector(mTracker.getMotionVector());
                     } else {
                         float mainPointerX = motionEvent.getX(pointerIndex);
@@ -80,6 +83,7 @@ public class InGUIEventProcessor implements TouchEventProcessor {
         return true;
     }
 
+    /** True while the virtual mouse is on screen, in which case it owns the pointer position. */
     private boolean touchpadDisplayed() {
         return mTouchpad != null && mTouchpad.getDisplayState();
     }

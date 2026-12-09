@@ -20,17 +20,20 @@ public final class CursorGeometry {
     private CursorGeometry() {}
 
     /**
-     * The view span the pointer may move over.
+     * The view span the pointer may move over: the touchpad's own size.
      *
-     * <p>Normally the on-screen width. It can be larger than the game window when the resolution scale is
-     * below 100 %, and never smaller: a pointer whose limit shrank with the scale would not reach the right
-     * and bottom edges of the picture the player sees.
+     * <p>The pointer is drawn on the touchpad, which covers the picture the player sees, so its size is what
+     * the pointer must be able to traverse. The resolution scale must not enter this: the game window is
+     * {@code viewSize * scaleFactor}, so a view-space limit derived from it stops the cursor at
+     * {@code scaleFactor²} of the screen (56 % at the 75 % default) and, above 100 %, lets the pointer leave
+     * the picture altogether.
+     *
+     * <p>{@code fallbackPixels} is only used until the view has been laid out.
      */
-    public static float limit(int displayPixels, int gameWindowPixels) {
-        int limit = Math.max(displayPixels, gameWindowPixels);
-        if (limit > 1) return limit;
-        // Nothing measured yet: keep the pointer usable instead of pinning it at 0,0.
-        return Math.max(displayPixels, 1);
+    public static float limit(int viewPixels, int fallbackPixels) {
+        if (viewPixels > 1) return viewPixels;
+        if (fallbackPixels > 1) return fallbackPixels;
+        return 1f;
     }
 
     /** Moves one axis by {@code delta} and keeps it inside {@code [0, limit]}. */
@@ -46,11 +49,22 @@ public final class CursorGeometry {
      * Converts a view-pixel position to the game-window coordinate the game expects.
      *
      * <p>{@code scaleFactor} is the resolution ratio as a fraction (0.75 for 75 %), the same value
-     * {@code MinecraftGLSurface.refreshSize} multiplies the display size by.
+     * {@code MinecraftGLSurface.refreshSize} multiplies the display size by. The result is then clamped to the
+     * game window: a rounding difference of one pixel must not put the cursor outside the GUI Minecraft is
+     * hit-testing (that loses clicks on buttons at the screen edge).
      */
-    public static float toGameCoordinate(float viewPosition, float scaleFactor) {
-        if (scaleFactor <= 0f) return viewPosition;
-        return viewPosition * scaleFactor;
+    public static float toGameCoordinate(float viewPosition, float gameWindowSize, float scaleFactor) {
+        float coordinate = position((double) viewPosition, scaleFactor);
+        if (gameWindowSize <= 0f) return coordinate;
+        float max = gameWindowSize - 1f;
+        if (coordinate < 0f) return 0f;
+        if (coordinate > max) return max;
+        return coordinate;
+    }
+
+    private static float position(double value, float scaleFactor) {
+        if (scaleFactor <= 0f) return (float) value;
+        return (float) (value * scaleFactor);
     }
 
     /** Inverse of {@link #toGameCoordinate}, for pointer positions that arrive in game coordinates. */

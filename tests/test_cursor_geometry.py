@@ -27,18 +27,25 @@ class CursorGeometryTests(unittest.TestCase):
         # The regression: the clamp multiplied the game window by the scale factor a second time.
         self.assertNotIn('windowWidth() * AllStaticSettings.scaleFactor', self.touchpad)
         self.assertNotIn('windowHeight() * AllStaticSettings.scaleFactor', self.touchpad)
-        # The limit is max(display, game window): never smaller than what the player sees.
-        self.assertIn('Math.max(displayPixels, gameWindowPixels)', self.geometry)
-        self.assertIn('CursorGeometry.limit(currentDisplayMetrics.widthPixels, CallbackBridge.windowWidth)',
-                      self.touchpad)
-        self.assertIn('CursorGeometry.limit(currentDisplayMetrics.heightPixels, CallbackBridge.windowHeight)',
-                      self.touchpad)
+        # The span is the touchpad's own size: the picture it covers, at any resolution scale.
+        self.assertIn('CursorGeometry.limit(getWidth(), currentDisplayMetrics.widthPixels)', self.touchpad)
+        self.assertIn('CursorGeometry.limit(getHeight(), currentDisplayMetrics.heightPixels)', self.touchpad)
+        span = re.search(r'public static float limit\(int viewPixels, int fallbackPixels\)\s*\{(.*?)\n    \}',
+                         self.geometry, re.S).group(1)
+        self.assertIn('if (viewPixels > 1) return viewPixels;', span)
+        # Above 100 % the game window is bigger than the screen; it must not become the pointer span.
+        self.assertNotIn('gameWindowPixels', span)
+        # The glyph may hang over the right/bottom edge so it stays fully reachable.
+        self.assertIn('spanX() + glyphWidth()', self.touchpad)
+        self.assertIn('spanY() + glyphHeight()', self.touchpad)
 
     def test_scale_factor_is_applied_exactly_once_per_axis_on_send(self):
         send = re.search(r'private void sendMousePosition\(\)\s*\{(.*?)\}', self.touchpad, re.S).group(1)
         # Once per axis: one conversion, at the moment the position leaves the view.
         self.assertEqual(2, send.count('AllStaticSettings.scaleFactor'))
         self.assertEqual(2, send.count('CursorGeometry.toGameCoordinate'))
+        # Each axis is also clamped to the game window the click is hit-tested against.
+        self.assertEqual(2, send.count('CallbackBridge.windowWidth') + send.count('CallbackBridge.windowHeight'))
         for axis in ('mMouseX', 'mMouseY'):
             self.assertIn(axis, send)
 
@@ -50,10 +57,22 @@ class CursorGeometryTests(unittest.TestCase):
         # Speed is still the user's setting, not folded into the geometry.
         self.assertIn('AllSettings.getMouseSpeed().getValue() / 100f', motion)
 
-    def test_pointer_starts_in_the_middle_of_its_span(self):
+    def test_pointer_starts_in_the_middle_of_the_picture(self):
         enable = re.search(r'private void _enable\(\)\s*\{(.*?)\}', self.touchpad, re.S).group(1)
-        self.assertIn('limitX() / 2f', enable)
-        self.assertIn('limitY() / 2f', enable)
+        # Centre of the visible span, not of the glyph-inflated limit (which would start it off-centre).
+        self.assertIn('spanX() / 2f', enable)
+        self.assertIn('spanY() / 2f', enable)
+
+    def test_tapping_with_the_virtual_mouse_clicks_in_place(self):
+        gui = (MOUSE / 'InGUIEventProcessor.java').read_text(encoding='utf-8')
+        down = re.search(r'case MotionEvent\.ACTION_DOWN:(.*?)break;', gui, re.S).group(1)
+        # The pointer is only moved to the touch point when the touchpad is hidden.
+        self.assertIn('if(!touchpadDisplayed())', down)
+        self.assertIn('sendTouchCoordinates', down)
+        self.assertLess(down.index('if(!touchpadDisplayed())'), down.index('sendTouchCoordinates'))
+        # A tap with the touchpad on screen uses the pointer's current position for the click.
+        up = gui[gui.index('case MotionEvent.ACTION_UP:'):]
+        self.assertIn('CallbackBridge.mouseX, CallbackBridge.mouseY', up)
 
     def test_geometry_module_has_no_android_dependency(self):
         # It is compiled and run on a desktop JVM by CI, so it must stay plain Java.
