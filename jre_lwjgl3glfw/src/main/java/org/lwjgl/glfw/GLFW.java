@@ -1358,8 +1358,12 @@ public class GLFW
      * device competed with it; that is a large part of the "high FPS idle, stutter as soon as anything moves"
      * report. Sleeping here lets the CPU idle between frames and gives the game thread its slice back.
      * <p>
-     * Split sleep: most of the wait is a normal sleep (any thread can interrupt it), the last ~2 ms are spent
-     * in short yields so a resize/input event is noticed within a frame instead of after the full timeout.
+     * The whole wait is a sleep that re-measures the deadline after every call, because {@link Thread#sleep}
+     * rounds up to a kernel timer tick and can overshoot by a few milliseconds on a phone. Only a sub-millisecond
+     * remainder is spent yielding: that is small enough not to be worth a syscall, and it keeps a resize/input
+     * event from being noticed a whole tick late. The previous implementation ended every frame with a fixed
+     * ~2 ms of {@code Thread.yield()}, which burns that slice of a core on every frame - at 60 FPS a tenth of a
+     * core spent spinning, taken from the game thread and the audio thread, for no scheduling benefit.
      */
     public static void glfwWaitEventsTimeout(double timeout) {
         // GLFW's contract: process the events that are already queued, then return. The launcher delivers input
@@ -1368,17 +1372,23 @@ public class GLFW
         if (timeout <= 0 || !isFrameLimiterTimingEnabled()) return;
         long nanos = (long) (timeout * 1_000_000_000.0);
         long deadline = System.nanoTime() + nanos;
-        long coarse = nanos - 2_000_000L;
-        if (coarse > 0) {
+        while (true) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return;
+            if (remaining < 1_000_000L) {
+                // Thread.sleep(0, n) may round down to no wait at all, so yield for the last fraction of a
+                // millisecond rather than risk a sleeping loop that never reaches the deadline.
+                while (System.nanoTime() < deadline) {
+                    Thread.yield();
+                }
+                return;
+            }
             try {
-                Thread.sleep(coarse / 1_000_000L, (int) (coarse % 1_000_000L));
+                Thread.sleep(remaining / 1_000_000L, (int) (remaining % 1_000_000L));
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
                 return;
             }
-        }
-        while (System.nanoTime() < deadline) {
-            Thread.yield();
         }
     }
 
