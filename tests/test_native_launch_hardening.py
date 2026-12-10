@@ -42,6 +42,52 @@ class NativeLaunchHardeningTests(unittest.TestCase):
                             str(ROOT/'tests/native/log_buffer_probe.c'),'-o',exe],check=True)
             subprocess.run([exe],check=True,timeout=10)
 
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+    def test_log_descriptor_survives_its_file_being_unlinked(self):
+        """A log file removed underneath the process must be reopened: otherwise the session's log is lost."""
+        with tempfile.TemporaryDirectory() as out:
+            exe = str(Path(out)/'log-reopen-probe')
+            subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror',
+                            str(ROOT/'tests/native/log_reopen_probe.c'),'-o',exe],check=True)
+            subprocess.run([exe],check=True,timeout=10)
+
+    def test_native_logger_publishes_progress_for_the_stall_watchdog(self):
+        """The watchdog reads this counter instead of a listener, so every log line must move it."""
+        source = (JNI/'stdio_is.c').read_text()
+        self.assertIn('static volatile long long last_output_ms;', source)
+        record = source[source.index('static bool recordBytes('):]
+        record = record[:record.index('\n}\n')]
+        # Updated before the sensitive check's early return would matter: the counter is what says the game
+        # is alive, and reading it must not depend on whether a line is redacted from the UI.
+        self.assertIn('clock_gettime(CLOCK_MONOTONIC, &now)', record)
+        self.assertIn('last_output_ms =', record)
+        # The JNI entry point must exist with the name and return type Logger.java declares.
+        self.assertIn('Java_net_kdt_pojavlaunch_Logger_lastOutputMillis', source)
+        self.assertIn('return (jlong) last_output_ms;', source)
+        logger = (SRC/'net/kdt/pojavlaunch/Logger.java').read_text()
+        self.assertIn('public static native long lastOutputMillis();', logger)
+
+    def test_logger_reopens_an_unlinked_log(self):
+        """The probe above mirrors stdio_is.c; this keeps the two from drifting apart."""
+        source = (JNI/'stdio_is.c').read_text()
+        self.assertIn('static int latestlog_fd = -1;', source)
+        self.assertIn('reopen_latestlog_locked', source)
+        # Reopening must append: O_TRUNC there would erase the lines already written this session.
+        reopen = source[source.index('static bool reopen_latestlog_locked'):]
+        reopen = reopen[:reopen.index('}')]
+        self.assertIn('O_APPEND', reopen)
+        self.assertNotIn('O_TRUNC', reopen)
+        # The path is remembered while the descriptor is fresh, or the reopen has nothing to open. The copy has
+        # to happen before ReleaseStringUTFChars, not after it.
+        self.assertIn('memcpy(latestlog_path, path, path_length + 1);', source)
+        self.assertLess(source.index('memcpy(latestlog_path, path'),
+                        source.index('ReleaseStringUTFChars(env, logPath, path);'))
+        # The link is checked before writing, not after, so no line lands in the orphaned inode.
+        body = source[source.index('static bool recordBytes('):]
+        body = body[:body.index('\n}\n')]
+        self.assertLess(body.index('path_stat.st_ino != open_stat.st_ino'),
+                        body.index('write(latestlog_fd'))
+
     @unittest.skipUnless(shutil.which('javac') and shutil.which('cc'), 'JDK and C compiler required; executed in CI')
     def test_actual_native_logger_without_logcat(self):
         java_home = Path(shutil.which('javac')).resolve().parents[1]

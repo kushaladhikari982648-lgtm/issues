@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <environ/environ.h>
 
 #include "stdio_is.h"
@@ -32,11 +33,40 @@ static pthread_mutex_t listener_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool logger_started;
 static int latestlog_fd = -1;
 static pthread_mutex_t file_lock = PTHREAD_MUTEX_INITIALIZER;
+/* When the game last printed anything, for the launcher's stall watchdog. Read by Java with a poll, never
+ * called from this thread, so a log line costs one clock read and no JNI round trip. */
+static volatile long long last_output_ms;
+
+/* Where latestlog.txt is, so a descriptor that was unlinked underneath the process can be reopened. */
+#define PATH_MAX_LEN 4096
+static char latestlog_path[PATH_MAX_LEN];
+
+/* The log file was removed or replaced (a cleaner, or a reinstall of the game directory). The open descriptor
+ * now points at an inode nothing links to, so every later write succeeds and nothing reaches the file. Reopen
+ * the path instead of losing the rest of the session, which is exactly the log needed to explain a hang. */
+static bool reopen_latestlog_locked(void) {
+    if (latestlog_path[0] == '\0') return false;
+    int reopened = open(latestlog_path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (reopened < 0) return false;
+    if (latestlog_fd >= 0) close(latestlog_fd);
+    latestlog_fd = reopened;
+    return true;
+}
 
 static bool recordBytes(const char* buf, size_t len, bool newline) {
     if (log_buffer_sensitive(buf, len)) return false;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+        last_output_ms = (long long) now.tv_sec * 1000LL + now.tv_nsec / 1000000LL;
+    }
     pthread_mutex_lock(&file_lock);
     if (latestlog_fd != -1) {
+        struct stat open_stat, path_stat;
+        if (fstat(latestlog_fd, &open_stat) == 0) {
+            if (stat(latestlog_path, &path_stat) != 0 || path_stat.st_ino != open_stat.st_ino) {
+                reopen_latestlog_locked();
+            }
+        }
         size_t offset = 0;
         while (offset < len) {
             ssize_t count = write(latestlog_fd, buf + offset, len - offset);
@@ -131,6 +161,16 @@ Java_net_kdt_pojavlaunch_Logger_begin(JNIEnv *env, __attribute((unused)) jclass 
     if (!path) return;
     int file = open(path, O_WRONLY | O_TRUNC | O_CREAT | O_CLOEXEC, 0600);
     int error = errno;
+    /* Remember the path for a later reopen: the descriptor above can be orphaned by an unlink, and the JNI
+     * string is about to be released, so the copy has to happen while `path` is still valid. */
+    if (file >= 0) {
+        size_t path_length = strlen(path);
+        if (path_length < sizeof(latestlog_path)) {
+            memcpy(latestlog_path, path, path_length + 1);
+        } else {
+            latestlog_path[0] = '\0';
+        }
+    }
     (*env)->ReleaseStringUTFChars(env, logPath, path);
     if (file < 0) { (*env)->ThrowNew(env, ioeClass, strerror(error)); return; }
     if (!logger_started) {
@@ -233,6 +273,14 @@ JNIEXPORT void JNICALL Java_net_kdt_pojavlaunch_Logger_appendToLog(JNIEnv *env, 
     bool recorded = recordBytes(chars, (size_t)length, true);
     (*env)->ReleaseStringUTFChars(env, text, chars);
     if (recorded) notifyListener(env, text);
+}
+
+/* Milliseconds since boot of the last line the game or the launcher printed, 0 before the first one. A value
+ * that does not change is how the stall watchdog knows the game stopped making progress. */
+JNIEXPORT jlong JNICALL
+Java_net_kdt_pojavlaunch_Logger_lastOutputMillis(__attribute((unused)) JNIEnv *env,
+                                                __attribute((unused)) jclass clazz) {
+    return (jlong) last_output_ms;
 }
 
 JNIEXPORT void JNICALL
