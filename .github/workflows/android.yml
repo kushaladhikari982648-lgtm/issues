@@ -171,6 +171,14 @@ jobs:
           # The default heap: stuck at 2048 MB on every big phone is GC thrash (lag) and OOM (the random crash).
           javac --release 8 -d "$RUNNER_TEMP/heap-tests" ZalithLauncher/src/main/java/net/kdt/pojavlaunch/prefs/HeapAllocationPolicy.java tests/java/HeapAllocationPolicyTest.java
           java -cp "$RUNNER_TEMP/heap-tests" HeapAllocationPolicyTest
+          # A stale .fabric cache is the Fabric "preparing JARs" freeze; a current one must cost one read.
+          javac --release 8 -d "$RUNNER_TEMP/fabric-tests" \
+            ZalithLauncher/src/main/java/com/movtery/zalithlauncher/launch/FabricCacheRepair.java \
+            tests/java/FabricCacheRepairTest.java
+          java -cp "$RUNNER_TEMP/fabric-tests" FabricCacheRepairTest
+          # A hung launch used to end the log in silence; the watchdog must decide when to dump the thread stacks.
+          javac --release 8 -d "$RUNNER_TEMP/stall-tests" ZalithLauncher/src/main/java/com/movtery/zalithlauncher/launch/StallDetector.java tests/java/StallDetectorTest.java
+          java -cp "$RUNNER_TEMP/stall-tests" StallDetectorTest
       - name: Test the VulkanMod LWJGL plan
         run: |
           # VulkanMod nests lwjgl-vulkan 3.3.3; LWJGL 3.3.5+ removed the UNSAFE field those structs read.

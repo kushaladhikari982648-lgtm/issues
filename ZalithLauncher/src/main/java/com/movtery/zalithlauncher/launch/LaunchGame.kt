@@ -395,6 +395,9 @@ class LaunchGame {
 
             //预处理
             Tools.disableSplash(gameDirPath)
+            // A stale Fabric cache (loader or version changed since it was prepared) is what leaves the client
+            // stuck after the loader's first lines on Fabric profiles, 1.21.11 included.
+            FabricBootstrap.repairFabricCache(gameDirPath, versionInfo, minecraftVersion.getVersionName())
             val launchClassPath = Tools.generateLaunchClassPath(versionInfo, minecraftVersion)
 
             val launchArgs = LaunchArgs(
