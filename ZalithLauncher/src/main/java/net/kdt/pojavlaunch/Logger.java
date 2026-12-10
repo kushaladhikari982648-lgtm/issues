@@ -21,4 +21,13 @@ public class Logger {
 
     /** Link a log listener to the logger */
     public static native void setLogListener(eventLogListener logListener);
+
+    /**
+     * Milliseconds since boot of the last line written to the log, or 0 before the first one.
+     *
+     * Cheap to poll: it is a counter the native log thread updates, with no JNI callback per line. The stall
+     * watchdog uses it as the "the game is still doing something" signal, which works even when no log listener
+     * is attached (most launches have none).
+     */
+    public static native long lastOutputMillis();
 }

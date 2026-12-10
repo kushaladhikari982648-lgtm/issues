@@ -15,6 +15,9 @@ public class NativeLoggerTest {
             Path first = folder.resolve("first.log"), second = folder.resolve("second.log");
             Logger.begin(first.toString());
             Logger.appendToLog("DIRECT-BEFORE");
+            // The stall watchdog reads this counter instead of a listener callback: it must advance on output.
+            long beforeOutput = Logger.lastOutputMillis();
+            check(beforeOutput > 0);
             char[] large = new char[256*1024]; java.util.Arrays.fill(large,'x');
             Logger.appendToLog(new String(large)); // no variable-sized native stack array
             Logger.appendToLog("Session ID is SECRET");
@@ -28,6 +31,7 @@ public class NativeLoggerTest {
             CountDownLatch after = new CountDownLatch(1);
             Logger.setLogListener(text -> { if(text.contains("PIPE-AFTER")) after.countDown(); });
             Logger.appendToLog("DIRECT-AFTER");
+            check(Logger.lastOutputMillis() >= beforeOutput);
             System.err.println("PIPE-AFTER");
             check(after.await(5,TimeUnit.SECONDS));
             Logger.setLogListener(null);

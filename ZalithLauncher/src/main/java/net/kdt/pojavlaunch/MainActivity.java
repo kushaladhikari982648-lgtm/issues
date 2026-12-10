@@ -262,6 +262,10 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
         minecraftVersion = getIntent().getParcelableExtra(INTENT_VERSION);
         if (minecraftVersion == null) throw new RuntimeException("The game version is not selected!");
 
+        // If the game ever stops advancing, this writes every thread's stack into latestlog.txt instead of
+        // leaving the log ending in silence with no way to tell which thread blocked.
+        com.movtery.zalithlauncher.launch.StallWatchdog.start();
+
         MCOptions.INSTANCE.setup(this, () -> minecraftVersion);
         if (AllSettings.getAutoSetGameLanguage().getValue()) {
             ProfileLanguageSelector.setGameLanguage(minecraftVersion, AllSettings.getGameLanguageOverridden().getValue());
