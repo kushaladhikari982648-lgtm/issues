@@ -330,6 +330,11 @@ jobs:
           pattern: OrbitLauncher-direct-*
           path: apks
       - name: Rename, checksum and upload into the draft
+        # Only when the draft actually asks for this build. Without this condition the step ran even when
+        # "Look for a draft" decided nothing was wanted (the download step above is gated, so apks/ did not
+        # exist) and failed with "expected one APK for arm64, got []" - a red run for a job that had nothing
+        # to do. That is what made 48434387967 fail with every build and check green.
+        if: steps.draft.outputs.wanted == 'true'
         env:
           NAME: ${{ steps.draft.outputs.name }}
           RELEASE_ID: ${{ steps.draft.outputs.id }}

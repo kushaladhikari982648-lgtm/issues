@@ -349,6 +349,20 @@ class WorkflowCleanupTests(unittest.TestCase):
         self.assertIn('BuildArm32And64Only', workflow)
         self.assertIn('PublishPreRelease103', workflow)
 
+    def test_the_draft_upload_only_runs_when_a_draft_asks_for_it(self):
+        # The download step was gated on `wanted` but the upload step was not, so a run that was not asked to
+        # fill a draft still globbed an empty apks/ and failed with "expected one APK for arm64, got []":
+        # run 48434387967 went red while every build and every check was green.
+        workflow = read('.github/workflows/android.yml')
+        block = workflow.split('\n  UploadDraftBuild:', 1)[1].split('\n  PublishPreRelease103:', 1)[0]
+        head, sep, upload = block.partition('- name: Rename, checksum and upload into the draft')
+        self.assertTrue(sep, 'the upload step must still exist')
+        # The condition is part of the step, before its `run:`.
+        step_header = upload.split('run: |', 1)[0]
+        self.assertIn("if: steps.draft.outputs.wanted == 'true'", step_header)
+        # The download it depends on stays gated the same way, or the upload would find no APKs.
+        self.assertIn("if: steps.draft.outputs.wanted == 'true'", head)
+
     def test_publishing_is_opt_in_only(self):
         # This workflow republished 1.0.3 twice from plain feature-branch pushes: once from a
         # branch that was not the default branch, and once from a branch that *was* it (so the
