@@ -363,6 +363,18 @@ class WorkflowCleanupTests(unittest.TestCase):
         # The download it depends on stays gated the same way, or the upload would find no APKs.
         self.assertIn("if: steps.draft.outputs.wanted == 'true'", head)
 
+    def test_draft_assets_are_uploaded_by_url_not_by_tag(self):
+        # `gh release upload <tag>` takes a TAG NAME, but a draft is untagged (tag_name is the placeholder
+        # "untagged-..."). Every attempt answered "release not found" and run 48521949403 ended with
+        # "only 0 assets uploaded" even though both APKs had been staged correctly. GitHub's assets endpoint
+        # is the upload_url of the release, and it is the only form that works for a draft.
+        workflow = read('.github/workflows/android.yml')
+        block = workflow.split('\n  UploadDraftBuild:', 1)[1].split('\n  PublishPreRelease103:', 1)[0]
+        self.assertNotIn('gh release upload "$RELEASE_ID"', block)
+        self.assertIn("draft['upload_url'].split('{')[0]", block)
+        self.assertIn('releases/assets/', block)  # deletion of an existing asset, i.e. the old --clobber
+        self.assertIn('application/octet-stream', block)
+
     def test_publishing_is_opt_in_only(self):
         # This workflow republished 1.0.3 twice from plain feature-branch pushes: once from a
         # branch that was not the default branch, and once from a branch that *was* it (so the

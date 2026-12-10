@@ -358,11 +358,59 @@ jobs:
               print('staged', name, os.path.getsize(dest), 'bytes')
           PY
           (cd out && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          for attempt in 1 2 3; do
-            if gh release upload "$RELEASE_ID" out/* --clobber; then break; fi
-            echo "upload attempt $attempt failed, retrying"
-            sleep 10
-          done
+          # Upload through the release's own upload_url. The tag-based helper resolves a TAG NAME and a draft
+          # is untagged (its tag_name is the placeholder "untagged-..."), so every attempt answered
+          # "release not found" and the run ended with "only 0 assets uploaded" after staging both APKs
+          # correctly. Existing assets with the same name are deleted first (the old --clobber behaviour):
+          # a retry after a partial upload would otherwise fail with "already_exists".
+          RELEASE_ID="$RELEASE_ID" python3 - <<'PY'
+          import json, os, subprocess, sys, time, urllib.parse
+          repo = os.environ['GH_REPO']
+          release = os.environ['RELEASE_ID']
+          files = sorted(os.path.join('out', f) for f in os.listdir('out'))
+
+          def api(*args, **kw):
+              return subprocess.run(['gh', 'api'] + list(args), capture_output=True, text=True, **kw)
+
+          def read_draft():
+              out = api('repos/%s/releases/%s' % (repo, release))
+              if out.returncode != 0:
+                  raise SystemExit('could not read the draft: ' + out.stderr.strip())
+              return json.loads(out.stdout)
+
+          def upload(upload_url, path):
+              name = os.path.basename(path)
+              # The upload host is part of upload_url (uploads.github.com); the api.github.com path form
+              # answers 404 for a draft, so the URL is used as GitHub documents it.
+              return api('--method', 'POST', '-H', 'Content-Type: application/octet-stream',
+                         '--input', path, '%s?name=%s' % (upload_url, urllib.parse.quote(name)))
+
+          for attempt in range(1, 4):
+              draft = read_draft()
+              upload_url = draft['upload_url'].split('{')[0]
+              assets = {a['name']: a['id'] for a in draft['assets']}
+              ok = True
+              for path in files:
+                  name = os.path.basename(path)
+                  if name in assets:
+                      deleted = api('--method', 'DELETE',
+                                    'repos/%s/releases/assets/%d' % (repo, assets[name]))
+                      if deleted.returncode != 0:
+                          print('could not replace', name, deleted.stderr.strip())
+                          ok = False
+                          continue
+                  result = upload(upload_url, path)
+                  if result.returncode == 0:
+                      print('uploaded', name)
+                  else:
+                      print('upload of', name, 'failed:', result.stderr.strip()[:400])
+                      ok = False
+              if ok:
+                  break
+              print('upload attempt %d failed, retrying' % attempt)
+              time.sleep(10)
+          PY
+          test -n "$RELEASE_ID" || { echo "::error title=No release::missing release id"; exit 1; }
           gh api "repos/$GH_REPO/releases/$RELEASE_ID" > after.json
           python3 - <<'PY'
           import json, os, subprocess
