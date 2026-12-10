@@ -51,17 +51,10 @@ public class LauncherPreferences {
      * @return The best default value found.
      */
     public static int findBestRAMAllocation(Context ctx){
-        int deviceRam = Tools.getTotalDeviceMemory(ctx);
-        if (deviceRam < 1024) return 296;
-        if (deviceRam < 1536) return 448;
-        if (deviceRam < 2048) return 656;
-        // Limit the max for 32 bits devices more harshly
-        if (!is64BitProcess()) return 696;
-
-        if (deviceRam < 3064) return 936;
-        if (deviceRam < 4096) return 1144;
-        if (deviceRam < 6144) return 1536;
-        return 2048; //Default RAM allocation for 64 bits
+        // The table lives in HeapAllocationPolicy so it can be tested without Android. It used to stop at
+        // 2048 MB on every phone with 6 GB or more, which is below what a modded profile needs: the collector
+        // then thrashes (lag) and a big chunk load runs out of heap (a crash with no message).
+        return HeapAllocationPolicy.defaultAllocationMb(Tools.getTotalDeviceMemory(ctx), is64BitProcess());
     }
 
     /** Compute the notch size to avoid being out of bounds */

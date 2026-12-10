@@ -174,5 +174,47 @@ class PerformanceProfileTests(unittest.TestCase):
             subprocess.run(['java', '-ea', '-cp', out, 'PerformanceProfileTest'], check=True, timeout=60)
 
 
+class HeapAllocationTests(unittest.TestCase):
+    """Modded profiles lag (GC thrash) and crash (OOM) when the default heap stops growing."""
+
+    def setUp(self):
+        self.policy = read('ZalithLauncher/src/main/java/net/kdt/pojavlaunch/prefs/HeapAllocationPolicy.java')
+        self.prefs = read('ZalithLauncher/src/main/java/net/kdt/pojavlaunch/prefs/LauncherPreferences.java')
+        self.settings = read(
+            'ZalithLauncher/src/main/java/com/movtery/zalithlauncher/ui/fragment/settings/GameSettingsFragment.kt')
+        self.launch = read('ZalithLauncher/src/main/java/net/kdt/pojavlaunch/utils/JREUtils.java')
+
+    def test_the_default_heap_grows_on_large_phones(self):
+        # The old table ended with an unconditional 2048, so a 12 GB phone got less than the mods need.
+        self.assertNotIn('return 2048; //Default RAM allocation', self.prefs)
+        self.assertIn('if (deviceRamMb < 8192) return 2048;', self.policy)
+        self.assertIn('return Math.min(MAX_DEFAULT_MB, Math.max(2048, deviceRamMb / 4));', self.policy)
+        self.assertIn('public static final int MAX_DEFAULT_MB = 4096;', self.policy)
+        # Every value below 8 GB must stay exactly what shipped, so no existing device changes behaviour.
+        self.assertIn('public static final int MIN_MB = 296;', self.policy)
+        for old in ('448', '656', '696', '936', '1144', '1536'):
+            self.assertIn('return ' + old + ';', self.policy)
+
+    def test_the_launcher_uses_the_policy_and_never_a_hard_coded_table(self):
+        self.assertIn('HeapAllocationPolicy.defaultAllocationMb(', self.prefs)
+        self.assertIn('HeapAllocationPolicy.sliderMaxMb(', self.settings)
+        self.assertNotIn('deviceRam - (if (deviceRam < 3064) 800 else 1024)', self.settings)
+
+    def test_a_crash_leaves_a_report_the_crash_screen_can_show(self):
+        # ErrorActivity reads jvm_crash_report.log; the JVM has to be told to write it.
+        self.assertIn('-XX:ErrorFile=', self.launch)
+        self.assertIn('jvm_crash_report.log', self.launch)
+        # Out-of-memory is the common modded crash: name it in the log instead of exiting silently.
+        self.assertIn('-XX:OnOutOfMemoryError=', self.launch)
+        self.assertIn('OUT OF MEMORY', self.launch)
+        # A user's own option always wins.
+        self.assertIn('startsWith("-XX:ErrorFile")', self.launch)
+        self.assertIn('startsWith("-XX:OnOutOfMemoryError")', self.launch)
+        # The path must be the game home the crash screen reads from, not a hard-coded /sdcard path.
+        self.assertIn('PathManager.DIR_GAME_HOME', self.launch)
+        error_activity = read('ZalithLauncher/src/main/java/com/movtery/zalithlauncher/ui/activity/ErrorActivity.kt')
+        self.assertIn('jvm_crash_report.log', error_activity)
+
+
 if __name__ == '__main__':
     unittest.main()

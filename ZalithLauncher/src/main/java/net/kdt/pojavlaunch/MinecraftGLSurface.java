@@ -44,6 +44,7 @@ import net.kdt.pojavlaunch.customcontrols.mouse.AndroidPointerCapture;
 import net.kdt.pojavlaunch.customcontrols.mouse.InGUIEventProcessor;
 import net.kdt.pojavlaunch.customcontrols.mouse.InGameEventProcessor;
 import net.kdt.pojavlaunch.customcontrols.mouse.TouchEventProcessor;
+import net.kdt.pojavlaunch.customcontrols.mouse.TouchRouting;
 import net.kdt.pojavlaunch.utils.JREUtils;
 
 import org.greenrobot.eventbus.EventBus;
@@ -281,7 +282,7 @@ public class MinecraftGLSurface extends View implements GrabListener {
             return true; //mouse event handled successfully
         }
         if (mIngameProcessor == null || mInGUIProcessor == null) return true;
-        return mCurrentTouchProcessor.processTouchEvent(e);
+        return currentTouchProcessor().processTouchEvent(e);
     }
 
     private void createGamepad(View contextView, InputDevice inputDevice) {
@@ -537,8 +538,28 @@ public class MinecraftGLSurface extends View implements GrabListener {
         post(()->updateGrabState(isGrabbing));
     }
 
+    /**
+     * Picks the processor for the next touch. A visible virtual mouse always wins: its glyph is what the
+     * player sees, so the finger must move it even if the grab flag is stale (see TouchRouting).
+     */
     private TouchEventProcessor pickEventProcessor(boolean isGrabbing) {
-        return isGrabbing ? mIngameProcessor : mInGUIProcessor;
+        boolean virtualMouse = TouchRouting.useVirtualMouse(isGrabbing, mInGUIProcessor.isTouchpadDisplayed());
+        return virtualMouse ? mInGUIProcessor : mIngameProcessor;
+    }
+
+    /**
+     * Routes one touch to the processor that matches what is on screen right now. The grab flag is only cached
+     * from a frame callback, so a touch that arrives after a missed or late change would otherwise go to the
+     * wrong processor: to the camera while a pointer is drawn (a cursor that never moves) or to the pointer
+     * while the game owns the mouse.
+     */
+    private TouchEventProcessor currentTouchProcessor() {
+        TouchEventProcessor wanted = pickEventProcessor(CallbackBridge.isGrabbing());
+        if (wanted != mCurrentTouchProcessor) {
+            mCurrentTouchProcessor.cancelPendingActions();
+            mCurrentTouchProcessor = wanted;
+        }
+        return mCurrentTouchProcessor;
     }
 
     private void updateGrabState(boolean isGrabbing) {

@@ -139,6 +139,27 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
     public void onGrabState(boolean isGrabbing) {
         post(()->updateGrabState(isGrabbing));
     }
+
+    /** What the player can actually see, which is what touch routing must follow. */
+    @Override
+    public boolean isPointerVisible() {
+        return getVisibility() == VISIBLE;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        // The grab notifications arrive through a frame callback, and one is lost whenever the activity is
+        // recreated while the game already owns the pointer. Coming back to the foreground is the moment to
+        // resynchronise: a pointer that should be visible must not stay hidden behind a stale flag.
+        if (hasWindowFocus) post(this::syncWithGrabState);
+    }
+
+    /** Shows the pointer again if it is supposed to be displayed but a grab change hid it. */
+    private void syncWithGrabState() {
+        if (mDisplayState && !CallbackBridge.isGrabbing() && getVisibility() != VISIBLE) _enable();
+    }
+
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
@@ -173,7 +194,7 @@ public class Touchpad extends View implements GrabListener, AbstractTouchpad {
         // The pointer is drawn and placed in view pixels, so it is moved and clamped in view pixels too.
         // (It used to be clamped to the game window's size multiplied by the resolution scale, which is a
         // third of the screen at 75 %: the cursor stopped well before the right and bottom edges.)
-        float speed = AllSettings.getMouseSpeed().getValue() / 100f;
+        float speed = TouchRouting.speedFactor(AllSettings.getMouseSpeed().getValue());
         mMouseX = CursorGeometry.move(mMouseX, x * speed, limitX());
         mMouseY = CursorGeometry.move(mMouseY, y * speed, limitY());
         updateMousePosition();

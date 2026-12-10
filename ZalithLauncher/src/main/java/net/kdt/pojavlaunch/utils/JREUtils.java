@@ -47,6 +47,7 @@ import com.oracle.dalvik.VMLauncher;
 
 import net.kdt.pojavlaunch.Architecture;
 import net.kdt.pojavlaunch.Logger;
+import net.kdt.pojavlaunch.prefs.HeapAllocationPolicy;
 import net.kdt.pojavlaunch.MainActivity;
 import net.kdt.pojavlaunch.Tools;
 import net.kdt.pojavlaunch.multirt.MultiRTUtils;
@@ -479,8 +480,40 @@ public final class JREUtils {
         userArgs.add("-javaagent:" + LibPath.MIO_LIB_PATCHER.getAbsolutePath());
 
         //Add automatically generated args
-        userArgs.add("-Xms" + LowEndPolicy.initialHeapMb(AllSettings.getRamAllocation().getValue().getValue(), AllSettings.getLowEndMode().getValue()) + "M");
-        userArgs.add("-Xmx" + AllSettings.getRamAllocation().getValue().getValue() + "M");
+        int heapAllocation = AllSettings.getRamAllocation().getValue().getValue();
+        int initialHeap = LowEndPolicy.initialHeapMb(heapAllocation, AllSettings.getLowEndMode().getValue());
+        // Outside Low-End mode Xms equals Xmx, so the whole heap is committed (and zeroed) before the game
+        // even starts. When the saved allocation is bigger than what is free right now - the modded case on a
+        // phone that already has other apps in RAM - Android can kill the process during startup, which is
+        // the crash that looks random because it depends on what else was running. Xmx stays the ceiling: the
+        // heap still grows into it as the game needs it.
+        int freeDeviceMemoryMb = Tools.getFreeDeviceMemory(activity);
+        int safeInitialHeap = HeapAllocationPolicy.reducedAllocationMb(heapAllocation, freeDeviceMemoryMb);
+        if (safeInitialHeap > 0 && safeInitialHeap < initialHeap) {
+            Logger.appendToLog("Info: " + heapAllocation + " MB heap requested but only " + freeDeviceMemoryMb
+                    + " MB is free; committing " + safeInitialHeap + " MB and growing up to "
+                    + heapAllocation + " MB");
+            initialHeap = safeInitialHeap;
+        }
+        userArgs.add("-Xms" + initialHeap + "M");
+        userArgs.add("-Xmx" + heapAllocation + "M");
+
+        // A JVM crash (the "random crash" reports) leaves nothing behind otherwise: the exit code alone does
+        // not say whether the game ran out of memory or whether a mod hit a native fault. The crash screen
+        // already reads this file, but nothing ever wrote it: the JVM writes its hs_err report there.
+        // A user-supplied -XX:ErrorFile still wins.
+        if (userArgs.stream().noneMatch(arg -> arg != null && arg.startsWith("-XX:ErrorFile"))) {
+            userArgs.add("-XX:ErrorFile=" + PathManager.DIR_GAME_HOME + "/jvm_crash_report.log");
+        }
+        // Say plainly, in the log the crash screen shows, when the game died of memory pressure: that is the
+        // common cause with a modded profile, and the one the player can actually fix.
+        if (userArgs.stream().noneMatch(arg -> arg != null && arg.startsWith("-XX:OnOutOfMemoryError"))) {
+            int heapMb = AllSettings.getRamAllocation().getValue().getValue();
+            userArgs.add("-XX:OnOutOfMemoryError=echo \"OUT OF MEMORY: the game ran out of the " + heapMb
+                    + " MB heap it was given. Raise the memory allocation in the launcher settings"
+                    + (heapMb >= HeapAllocationPolicy.MAX_DEFAULT_MB ? " (it is already at the default maximum)" : "")
+                    + ", or lower the render and simulation distance.\"");
+        }
         Map<String, String> lockedNativeProperties = new java.util.LinkedHashMap<>();
         if (Renderers.INSTANCE.isCurrentRendererValid() && gameVersion != null)
             lockedNativeProperties.put("org.lwjgl.opengl.libname", loadGraphicsLibrary());

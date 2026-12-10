@@ -165,6 +165,12 @@ jobs:
           # Virtual mouse pointer: it must reach the edges of the screen at any resolution scale
           javac --release 8 -d "$RUNNER_TEMP/cursor-tests" ZalithLauncher/src/main/java/net/kdt/pojavlaunch/customcontrols/mouse/CursorGeometry.java tests/java/CursorGeometryTest.java
           java -cp "$RUNNER_TEMP/cursor-tests" CursorGeometryTest
+          # A pointer that is drawn but never moves: stale grab routing and a zeroed mouse-speed setting.
+          javac --release 8 -d "$RUNNER_TEMP/touch-routing-tests" ZalithLauncher/src/main/java/net/kdt/pojavlaunch/customcontrols/mouse/TouchRouting.java tests/java/TouchRoutingTest.java
+          java -cp "$RUNNER_TEMP/touch-routing-tests" TouchRoutingTest
+          # The default heap: stuck at 2048 MB on every big phone is GC thrash (lag) and OOM (the random crash).
+          javac --release 8 -d "$RUNNER_TEMP/heap-tests" ZalithLauncher/src/main/java/net/kdt/pojavlaunch/prefs/HeapAllocationPolicy.java tests/java/HeapAllocationPolicyTest.java
+          java -cp "$RUNNER_TEMP/heap-tests" HeapAllocationPolicyTest
       - name: Test the VulkanMod LWJGL plan
         run: |
           # VulkanMod nests lwjgl-vulkan 3.3.3; LWJGL 3.3.5+ removed the UNSAFE field those structs read.

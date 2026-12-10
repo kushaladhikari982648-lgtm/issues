@@ -83,9 +83,21 @@ public class InGUIEventProcessor implements TouchEventProcessor {
         return true;
     }
 
-    /** True while the virtual mouse is on screen, in which case it owns the pointer position. */
+    /**
+     * True while the virtual mouse is drawn, in which case it owns the pointer position. The *drawn* state is
+     * used, not {@link AbstractTouchpad#getDisplayState()} (which is only what the pointer is meant to be), so
+     * a tap clicks at the pointer exactly when the player can see it.
+     */
     private boolean touchpadDisplayed() {
-        return mTouchpad != null && mTouchpad.getDisplayState();
+        return mTouchpad != null && mTouchpad.isPointerVisible();
+    }
+
+    /**
+     * Whether the virtual mouse is shown on screen. Used by the render view to route touches to the touchpad
+     * even when its cached grab state says the game owns the pointer (see TouchRouting).
+     */
+    public boolean isTouchpadDisplayed() {
+        return touchpadDisplayed();
     }
 
     public void setAbstractTouchpad(AbstractTouchpad touchpad) {

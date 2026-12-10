@@ -36,4 +36,13 @@ public interface AbstractTouchpad {
      * Sets the state of the touchpad to "disabled".
      */
     void disable();
+
+    /**
+     * Whether the pointer is actually drawn on screen right now, as opposed to what
+     * {@link #getDisplayState()} says it should be. Touch routing uses this, because a touch must go to
+     * whichever of the two pointers the player can actually see.
+     */
+    default boolean isPointerVisible() {
+        return getDisplayState();
+    }
 }

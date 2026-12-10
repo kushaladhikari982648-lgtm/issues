@@ -34,7 +34,7 @@ import net.kdt.pojavlaunch.Architecture
 import net.kdt.pojavlaunch.Tools
 import net.kdt.pojavlaunch.contracts.OpenDocumentWithExtension
 import net.kdt.pojavlaunch.multirt.MultiRTConfigDialog
-import kotlin.math.min
+import net.kdt.pojavlaunch.prefs.HeapAllocationPolicy
 
 class GameSettingsFragment : AbstractSettingsFragment(R.layout.settings_fragment_game, SettingCategory.GAME) {
     private lateinit var binding: SettingsFragmentGameBinding
@@ -130,11 +130,8 @@ class GameSettingsFragment : AbstractSettingsFragment(R.layout.settings_fragment
         )
 
         val deviceRam = Tools.getTotalDeviceMemory(context)
-        val maxRAM = if (!Architecture.is64BitProcess() || deviceRam < 2048) min(
-            1024.0,
-            deviceRam.toDouble()
-        ).toInt()
-        else deviceRam - (if (deviceRam < 3064) 800 else 1024) //To have a minimum for the device to breathe
+        // Leaves the device its own headroom; see HeapAllocationPolicy (tested without Android).
+        val maxRAM = HeapAllocationPolicy.sliderMaxMb(deviceRam, Architecture.is64BitProcess())
 
         SeekBarSettingsWrapper(
             context,

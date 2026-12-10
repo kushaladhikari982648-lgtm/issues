@@ -54,8 +54,9 @@ class CursorGeometryTests(unittest.TestCase):
                            self.touchpad, re.S).group(1)
         self.assertIn('CursorGeometry.move(mMouseX', motion)
         self.assertIn('CursorGeometry.move(mMouseY', motion)
-        # Speed is still the user's setting, not folded into the geometry.
-        self.assertIn('AllSettings.getMouseSpeed().getValue() / 100f', motion)
+        # Speed is still the user's setting, not folded into the geometry - but it goes through the
+        # TouchRouting guard so a damaged 0 % cannot multiply every movement to zero.
+        self.assertIn('TouchRouting.speedFactor(AllSettings.getMouseSpeed().getValue())', motion)
 
     def test_pointer_starts_in_the_middle_of_the_picture(self):
         enable = re.search(r'private void _enable\(\)\s*\{(.*?)\}', self.touchpad, re.S).group(1)
@@ -102,6 +103,83 @@ class CursorGeometryTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
         self.assertIn('CursorGeometry.java tests/java/CursorGeometryTest.java', workflow)
         self.assertIn('java -cp "$RUNNER_TEMP/cursor-tests" CursorGeometryTest', workflow)
+
+
+class TouchRoutingTests(unittest.TestCase):
+    """A cursor that is drawn but never moves: the finger reaches the wrong processor, or speed is zero."""
+
+    def setUp(self):
+        self.routing = (MOUSE / 'TouchRouting.java').read_text(encoding='utf-8')
+        self.surface = (ROOT / 'ZalithLauncher/src/main/java/net/kdt/pojavlaunch/MinecraftGLSurface.java'
+                        ).read_text(encoding='utf-8')
+        self.gui = (MOUSE / 'InGUIEventProcessor.java').read_text(encoding='utf-8')
+        self.touchpad = TOUCHPAD.read_text(encoding='utf-8')
+
+    def test_visibility_wins_over_a_stale_grab_flag(self):
+        # Mirror the pure rule: the drawn pointer must own the finger at all times.
+        def use_virtual_mouse(grabbing, displayed):
+            return displayed or not grabbing
+        self.assertTrue(use_virtual_mouse(True, True))
+        self.assertTrue(use_virtual_mouse(False, True))
+        self.assertFalse(use_virtual_mouse(True, False))
+        self.assertTrue(use_virtual_mouse(False, False))
+        # ...and the Java has exactly that rule, not "grabbing ? in-game : GUI".
+        self.assertIn('return touchpadDisplayed || !grabbing;', self.routing)
+        pick = re.search(r'private TouchEventProcessor pickEventProcessor\(boolean isGrabbing\)\s*\{(.*?)\n    \}',
+                         self.surface, re.S).group(1)
+        self.assertIn('TouchRouting.useVirtualMouse(isGrabbing, mInGUIProcessor.isTouchpadDisplayed())', pick)
+        self.assertNotIn('isGrabbing ? mIngameProcessor : mInGUIProcessor', pick)
+
+    def test_every_touch_is_routed_against_the_current_state(self):
+        # The grab flag is cached from a frame callback; routing must not wait for the next change to notice
+        # that the pointer appeared or disappeared, so the choice is made per touch.
+        self.assertIn('TouchEventProcessor currentTouchProcessor()', self.surface)
+        touch = re.search(r'public boolean onTouchEvent\(MotionEvent e\)\s*\{(.*?)\n    \}', self.surface, re.S).group(1)
+        self.assertIn('currentTouchProcessor().processTouchEvent(e)', touch)
+        self.assertNotIn('mCurrentTouchProcessor.processTouchEvent(e)', touch)
+        helper = re.search(r'private TouchEventProcessor currentTouchProcessor\(\)\s*\{(.*?)\n    \}',
+                           self.surface, re.S).group(1)
+        self.assertIn('pickEventProcessor(CallbackBridge.isGrabbing())', helper)
+        # Switching mid-stream must not leave a held mouse button behind.
+        self.assertIn('cancelPendingActions()', helper)
+
+    def test_the_render_view_asks_whether_the_pointer_is_actually_drawn(self):
+        self.assertIn('public boolean isTouchpadDisplayed()', self.gui)
+        # getDisplayState() is only what the pointer *should* be; routing must follow what is drawn, so that
+        # a touch never moves an invisible pointer while the player looks at the game's own cursor.
+        displayed = re.search(r'public boolean isTouchpadDisplayed\(\)\s*\{(.*?)\n    \}', self.gui, re.S).group(1)
+        self.assertIn('return touchpadDisplayed();', displayed)
+        # ...and the private predicate it delegates to is the drawn state, not the intended one.
+        predicate = re.search(r'private boolean touchpadDisplayed\(\)\s*\{(.*?)\n    \}', self.gui, re.S).group(1)
+        self.assertIn('mTouchpad.isPointerVisible()', predicate)
+        self.assertNotIn('getDisplayState()', predicate)
+        self.assertIn('return getVisibility() == VISIBLE;', self.touchpad)
+        abstract = (MOUSE / 'AbstractTouchpad.java').read_text(encoding='utf-8')
+        self.assertIn('default boolean isPointerVisible()', abstract)
+
+    def test_zero_mouse_speed_cannot_freeze_the_pointer(self):
+        self.assertIn('if (percent <= 0) return 1f;', self.routing)
+        self.assertIn('return percent / 100f;', self.routing)
+        # The touchpad multiplies through the guarded helper, not the raw setting.
+        self.assertIn('TouchRouting.speedFactor(AllSettings.getMouseSpeed().getValue())', self.touchpad)
+        self.assertNotIn('getMouseSpeed().getValue() / 100f', self.touchpad)
+
+    def test_a_missed_grab_change_is_repaired_on_focus(self):
+        grab = re.search(r'public void onGrabState\(boolean isGrabbing\)\s*\{(.*?)\n    \}', self.touchpad, re.S).group(1)
+        self.assertIn('updateGrabState(isGrabbing)', grab)
+        self.assertIn('onWindowFocusChanged(boolean hasWindowFocus)', self.touchpad)
+        sync = re.search(r'private void syncWithGrabState\(\)\s*\{(.*?)\n    \}', self.touchpad, re.S).group(1)
+        # Only a pointer that is supposed to be visible is restored, and never while the game owns the mouse.
+        self.assertIn('mDisplayState', sync)
+        self.assertIn('CallbackBridge.isGrabbing()', sync)
+        self.assertIn('_enable()', sync)
+
+    def test_ci_runs_the_routing_test(self):
+        workflow = (ROOT / '.github/workflows/android.yml').read_text(encoding='utf-8')
+        self.assertIn('TouchRouting.java tests/java/TouchRoutingTest.java', workflow)
+        self.assertIn('java -cp "$RUNNER_TEMP/touch-routing-tests" TouchRoutingTest', workflow)
+        jvm_test = (ROOT / 'tests/java/TouchRoutingTest.java').read_text(encoding='utf-8')
+        self.assertIn('import net.kdt.pojavlaunch.customcontrols.mouse.TouchRouting;', jvm_test)
 
 
 class CursorDrawableTests(unittest.TestCase):
