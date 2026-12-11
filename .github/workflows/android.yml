@@ -11,6 +11,14 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      publish_104:
+        description: 'Publish these APKs as the 1.0.4 release, waiting until publish_at_utc (needs GURKHA_PUBLISH_104 or this input)'
+        type: boolean
+        default: false
+      publish_at_utc:
+        description: 'Do not publish before this UTC instant, e.g. 2026-12-11T18:15:00Z (empty = as soon as built)'
+        type: string
+        default: ''
       publish_103:
         description: 'Publish the 1.0.3 APKs to the GitHub releases (only with the GURKHA_PUBLISH_103 variable set to true)'
         type: boolean
@@ -591,6 +599,155 @@ jobs:
               ))
               print("::notice title=PUBLISHED_RELEASE_103_FULL::" + json.dumps(full))
           PY
+
+  PublishPreRelease104:
+    # Same mechanism that published 1.0.3: the OrbitLauncher-direct-<arch> artifacts that BuildArm32And64Only
+    # produces (release source, package com.gurkha.launcher, signed with the launcher test key) are renamed and
+    # published as the <version> release. No production keystore is involved, so this works without the
+    # GURKHA_KEYSTORE_* secrets that BuildRelease requires. BUILD_INFO.json records that provenance.
+    #
+    # Opt-in only, for the same reason PublishPreRelease103 is: this branch is the default branch, so an
+    # unconditional job would republish on every push. Set GURKHA_PUBLISH_104=true or dispatch with
+    # publish_104=true when a release is actually wanted.
+    needs: [BuildArm32And64Only, CompatibilityChecks]
+    # Dispatch is itself the opt-in: someone has to press the button with publish_104=true. The variable is
+    # an alternative switch for tag-less automation. Never fires on an ordinary push.
+    if: ${{ inputs.publish_104 == true || vars.GURKHA_PUBLISH_104 == 'true' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PUBLISH_AT: ${{ inputs.publish_at_utc }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: OrbitLauncher-direct-*
+          path: direct-apks
+
+      - name: Wait until the requested publish time
+        run: |
+          python3 - <<'PY'
+          import datetime, os, sys, time
+
+          raw = (os.environ.get('PUBLISH_AT') or '').strip()
+          if not raw:
+              print('no publish_at_utc given: publishing as soon as the build is ready')
+              raise SystemExit(0)
+          target = datetime.datetime.strptime(raw, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+          now = datetime.datetime.now(datetime.timezone.utc)
+          print('target %s, now %s, %.1f minutes to wait' % (target.isoformat(), now.isoformat(),
+                                                             (target - now).total_seconds() / 60.0))
+          if (target - now).total_seconds() > 6 * 3600:
+              sys.exit('publish_at_utc is more than 6 hours away; dispatch closer to the time')
+          while True:
+              remaining = (target - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+              if remaining <= 0:
+                  break
+              time.sleep(min(30, remaining))
+          print('publish window reached at %s UTC' % datetime.datetime.now(datetime.timezone.utc).strftime('%H:%M:%S'))
+          PY
+
+      - name: Stage, verify and publish ver 1.0.4
+        run: |
+          set -o pipefail
+          exec > >(tee "$RUNNER_TEMP/publish104.log") 2>&1
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil, subprocess, sys, zipfile
+
+          props = dict(
+              line.split('=', 1)
+              for line in pathlib.Path('ZalithLauncher/gradle.properties').read_text().splitlines()
+              if line and not line.startswith('#') and '=' in line
+          )
+          version = props['launcher_version_name'].strip()
+          tag = version                      # 1.0.3 was published under the bare version tag, not v-prefixed
+          out = pathlib.Path('release-%s' % version)
+          out.mkdir(exist_ok=True)
+
+          records = []
+          for arch, abi, wanted in [('arm', 'armeabi-v7a', {'armeabi-v7a'}),
+                                    ('arm64', 'arm64-v8a', {'arm64-v8a'})]:
+              apks = list((pathlib.Path('direct-apks') / ('OrbitLauncher-direct-%s' % arch)).rglob('*.apk'))
+              if len(apks) != 1:
+                  sys.exit('expected 1 APK for %s, got %s' % (arch, apks))
+              with zipfile.ZipFile(apks[0]) as zf:
+                  actual = {n.split('/')[1] for n in zf.namelist() if n.startswith('lib/') and n.endswith('.so')}
+              if actual != wanted:
+                  sys.exit('ABI mismatch for %s: %s != %s' % (arch, actual, wanted))
+              # Dots, not spaces: GitHub rewrites spaces in asset names, which is how the uploader used to
+              # create a second copy instead of replacing the first. Upload exactly the name users will see.
+              dest = out / ('Orbit.Launcher.%s%s.apk' % (version, '' if arch == 'arm64' else '.32-bit'))
+              shutil.copyfile(apks[0], dest)
+              records.append({
+                  'file': dest.name, 'arch': arch, 'abi': abi,
+                  'bytes': dest.stat().st_size,
+                  'sha256': hashlib.sha256(dest.read_bytes()).hexdigest(),
+              })
+              print('staged %s (%d bytes)' % (dest.name, dest.stat().st_size))
+
+          build_info = {
+              'version': version,
+              'version_code': int(props['launcher_version_code'].strip()),
+              'commit': os.environ['GITHUB_SHA'],
+              'run': os.environ['GITHUB_RUN_ID'],
+              'package': 'com.gurkha.launcher',
+              'build_type': 'debug',
+              'signing': 'launcher test key (customDebug), not the production release keystore',
+              'apks': records,
+          }
+          (out / 'BUILD_INFO.json').write_text(json.dumps(build_info, indent=2) + '\n')
+          (out / 'SHA256SUMS.txt').write_text(
+              '\n'.join('%s  %s' % (r['sha256'], r['file']) for r in records) + '\n')
+
+          notes = '.github/release-notes/v%s.md' % version
+          body = pathlib.Path(notes).read_text(encoding='utf-8').strip() if pathlib.Path(notes).exists() \
+              else 'Orbit Launcher %s' % version
+          body += (
+              '\n\n---\n\n'
+              '**Signing note.** This build is signed with the launcher test key rather than the production '
+              'keystore, which is not configured for CI. It installs and runs normally. If an existing '
+              'production-signed copy of `com.gurkha.launcher` is installed, uninstall it first: Android will '
+              'not replace an app with one signed by a different key.\n'
+          )
+          body_file = pathlib.Path(os.environ['RUNNER_TEMP']) / 'body.md'
+          body_file.write_text(body, encoding='utf-8')
+
+          assets = [str(p) for p in sorted(out.iterdir())]
+          view = subprocess.run(['gh', 'release', 'view', tag], capture_output=True, text=True)
+          if view.returncode == 0:
+              subprocess.check_call(['gh', 'release', 'upload', tag, *assets, '--clobber'])
+              subprocess.check_call(['gh', 'release', 'edit', tag, '--title', 'ver %s' % version,
+                                     '--notes-file', str(body_file), '--draft=false'])
+          else:
+              subprocess.check_call(['gh', 'release', 'create', tag, *assets,
+                                     '--target', os.environ['GITHUB_SHA'],
+                                     '--title', 'ver %s' % version,
+                                     '--notes-file', str(body_file)])
+
+          # The check that would have caught the stale-upload bug: compare bytes, per asset name.
+          rel = json.loads(subprocess.check_output(
+              ['gh', 'release', 'view', tag, '--json', 'id,tagName,isDraft,isPrerelease,assets'], text=True))
+          shipped = {a['name']: a['size'] for a in json.loads(
+              subprocess.check_output(['gh', 'api', 'repos/%s/releases/%d' % (os.environ['GH_REPO'], rel['id'])],
+                                      text=True))['assets']}
+          staged = {r['file']: r['bytes'] for r in records}
+          staged['SHA256SUMS.txt'] = (out / 'SHA256SUMS.txt').stat().st_size
+          staged['BUILD_INFO.json'] = (out / 'BUILD_INFO.json').stat().st_size
+          bad = {n: (staged[n], shipped.get(n)) for n in staged if shipped.get(n) != staged[n]}
+          if bad:
+              sys.exit('release is not serving this build (staged, shipped): %s' % bad)
+
+          for name in sorted(shipped):
+              url = [a['browser_download_url'] for a in json.loads(subprocess.check_output(
+                  ['gh', 'api', 'repos/%s/releases/%d' % (os.environ['GH_REPO'], rel['id'])], text=True))['assets']
+                  if a['name'] == name][0]
+              print('::notice title=%s::%d bytes  %s' % (name, shipped[name], url))
+          print('published %s: draft=%s prerelease=%s' % (tag, rel['isDraft'], rel['isPrerelease']))
+          PY
+
 
   NightlyBuild:
     # Public download links that anyone can open, without publishing a release.
