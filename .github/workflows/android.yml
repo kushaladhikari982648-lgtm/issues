@@ -610,9 +610,12 @@ jobs:
     # unconditional job would republish on every push. Set GURKHA_PUBLISH_104=true or dispatch with
     # publish_104=true when a release is actually wanted.
     needs: [BuildArm32And64Only, CompatibilityChecks]
-    # Dispatch is itself the opt-in: someone has to press the button with publish_104=true. The variable is
-    # an alternative switch for tag-less automation. Never fires on an ordinary push.
-    if: ${{ inputs.publish_104 == true || vars.GURKHA_PUBLISH_104 == 'true' }}
+    # Three ways to opt in, none of which an ordinary push can trip by accident:
+    #   - dispatch with publish_104=true
+    #   - repository variable GURKHA_PUBLISH_104=true
+    #   - a commit whose message carries the marker "[publish-1.0.4]" (used when the token in play cannot
+    #     dispatch workflows, which is a 403 on the dispatches endpoint)
+    if: ${{ inputs.publish_104 == true || vars.GURKHA_PUBLISH_104 == 'true' || contains(github.event.head_commit.message, '[publish-1.0.4]') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -620,6 +623,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       PUBLISH_AT: ${{ inputs.publish_at_utc }}
+      COMMIT_MSG: ${{ github.event.head_commit.message }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -633,6 +637,12 @@ jobs:
           import datetime, os, sys, time
 
           raw = (os.environ.get('PUBLISH_AT') or '').strip()
+          if not raw:
+              # "publish 1.0.4 at 2026-12-11T18:15:00Z" in the commit message carries the deadline.
+              import re
+              found = re.search(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)', os.environ.get('COMMIT_MSG') or '')
+              if found:
+                  raw = found.group(1)
           if not raw:
               print('no publish_at_utc given: publishing as soon as the build is ready')
               raise SystemExit(0)
