@@ -592,6 +592,129 @@ jobs:
               print("::notice title=PUBLISHED_RELEASE_103_FULL::" + json.dumps(full))
           PY
 
+  NightlyBuild:
+    # Public download links that anyone can open, without publishing a release.
+    #
+    # A draft gives no URL at all: its assets answer 404 even to the repository owner, so "anyone can download
+    # this test build" cannot be satisfied by the draft. A published release would be a release. A PRERELEASE is
+    # neither: it has a real tag, so its asset URLs resolve for anonymous users and never change, and GitHub does
+    # not count it as the latest release (1.0.3 stays "Latest"). Assets are replaced in place on every push,
+    # which is what makes the links stable.
+    needs: [BuildArm32And64Only, CompatibilityChecks, NativeDependencies]
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref == 'refs/heads/arena/9d5eaad1-gurkha-launcher' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: OrbitLauncher-direct-*
+          path: apks
+      - name: Stage the ARM APKs under stable nightly names
+        run: |
+          set -o pipefail
+          exec > >(tee "$RUNNER_TEMP/nightly.log") 2>&1
+          python3 - <<'PY'
+          import glob, os, shutil, sys
+          # Fixed names, not versioned ones: the point of the channel is that the link a player saved keeps
+          # working across builds. The version is recorded in BUILD_INFO.json instead.
+          wanted = {'arm64': 'Orbit.Launcher-nightly-arm64.apk',
+                    'arm': 'Orbit.Launcher-nightly-arm32.apk'}
+          os.makedirs('out', exist_ok=True)
+          for arch, name in wanted.items():
+              apks = glob.glob('apks/OrbitLauncher-direct-%s/*.apk' % arch)
+              if len(apks) != 1:
+                  sys.exit('expected one APK for %s, got %s' % (arch, apks))
+              dest = os.path.join('out', name)
+              shutil.copyfile(apks[0], dest)
+              print('staged', name, os.path.getsize(dest), 'bytes')
+          PY
+          (cd out && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Replace the files on the nightly prerelease
+        env:
+          TAG: nightly
+          COMMIT: ${{ github.sha }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -o pipefail
+          exec > >(tee -a "$RUNNER_TEMP/nightly.log") 2>&1
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time, urllib.parse
+          repo = os.environ['GH_REPO']
+          tag = os.environ['TAG']
+
+          def api(*args):
+              return subprocess.run(['gh', 'api'] + list(args), capture_output=True, text=True)
+
+          out = api('repos/%s/releases/tags/%s' % (repo, tag))
+          if out.returncode != 0:
+              sys.exit('the %s prerelease does not exist; create it once before the channel can be used'
+                       % tag)
+          release = json.loads(out.stdout)
+          if release['draft']:
+              sys.exit('the %s release is a draft: its links would not resolve, undo that' % tag)
+
+          files = sorted(os.path.join('out', f) for f in os.listdir('out'))
+          for attempt in range(1, 4):
+              current = json.loads(api('repos/%s/releases/%d' % (repo, release['id'])).stdout)
+              upload_url = current['upload_url'].split('{')[0]
+              assets = {a['name']: a['id'] for a in current['assets']}
+              ok = True
+              for path in files:
+                  name = os.path.basename(path)
+                  if name in assets:
+                      deleted = api('--method', 'DELETE',
+                                    'repos/%s/releases/assets/%d' % (repo, assets[name]))
+                      if deleted.returncode != 0:
+                          print('could not replace', name, deleted.stderr.strip())
+                          ok = False
+                          continue
+                  result = api('--method', 'POST', '-H', 'Content-Type: application/octet-stream',
+                               '--input', path, '%s?name=%s'
+                               % (upload_url, urllib.parse.quote(name)))
+                  if result.returncode == 0:
+                      print('uploaded', name)
+                  else:
+                      print('upload of', name, 'failed:', result.stderr.strip()[:400])
+                      ok = False
+              if ok:
+                  break
+              print('attempt %d failed, retrying' % attempt)
+              time.sleep(10)
+
+          # Same byte check as the draft job: two leftover files plus a fresh checksum must not look like success.
+          after = json.loads(subprocess.check_output(
+              ['gh', 'api', 'repos/%s/releases/%d' % (repo, release['id'])], text=True))
+          shipped = {a['name']: a['size'] for a in after['assets']}
+          staged = {os.path.basename(f): os.path.getsize(f) for f in files}
+          missing = sorted(set(staged) - set(shipped))
+          stale = sorted(n for n in staged if shipped.get(n) != staged[n])
+          if missing or stale:
+              sys.exit('nightly is not serving this build: missing=%s stale=%s' % (missing, stale))
+
+          body = (
+              'Rolling test builds from the latest CI run. These are **not** releases: no version is '
+              'published and nothing here is supported.\n\n'
+              '- `Orbit.Launcher-nightly-arm64.apk` - 64-bit ARM (most phones)\n'
+              '- `Orbit.Launcher-nightly-arm32.apk` - 32-bit ARM (armeabi-v7a)\n\n'
+              'Check the download against `SHA256SUMS.txt`. Each run replaces these files in place, so the '
+              'links stay the same.\n\n'
+              '---\n\nLast built from `%s` on `%s`.\n'
+              % (os.environ['COMMIT'][:12], os.environ['VERSION'])
+          )
+          subprocess.check_call(['gh', 'api', '--method', 'PATCH',
+                                 'repos/%s/releases/%d' % (repo, release['id']),
+                                 '-f', 'body=' + body])
+          for asset in after['assets']:
+              print('::notice title=%s::%s bytes  %s'
+                    % (asset['name'], asset['size'], asset['browser_download_url']))
+          PY
+
+
   LwjglApiChecks:
     needs: BuildDebug
     runs-on: ubuntu-22.04
