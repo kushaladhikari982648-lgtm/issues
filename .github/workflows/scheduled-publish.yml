@@ -1,0 +1,197 @@
+name: Scheduled publish
+
+# Promotes the rolling "nightly" prerelease into a full GitHub release at a chosen moment, without needing the
+# release keystore. The APKs in that channel are built by BuildArm32And64Only, which compiles the release variant
+# source with the `customDebug` signing configuration: same package id (com.gurkha.launcher), same code as a
+# release build, but signed with the launcher test key rather than the production keystore.
+#
+# This exists because BuildRelease requires GURKHA_KEYSTORE_BASE64 / GURKHA_KEYSTORE_PASSWORD and fails hard
+# without them. The trade-off is recorded in the release body: the result cannot replace a production-signed
+# install, so it has to be installed over an uninstall. That is stated on the release itself.
+
+on:
+  workflow_dispatch:
+    inputs:
+      at_utc:
+        description: 'Publish no earlier than this UTC time, e.g. 2026-12-11T18:15:00Z'
+        required: true
+        type: string
+      version:
+        description: 'Version to release, matching launcher_version_name'
+        required: true
+        default: '1.0.4'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  PublishAtTime:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PUBLISH_AT: ${{ inputs.at_utc }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Wait for the requested time
+        run: |
+          python3 - <<'PY'
+          import datetime, os, sys, time
+
+          target = datetime.datetime.strptime(os.environ['PUBLISH_AT'], '%Y-%m-%dT%H:%M:%SZ')
+          target = target.replace(tzinfo=datetime.timezone.utc)
+          now = datetime.datetime.now(datetime.timezone.utc)
+          remaining = (target - now).total_seconds()
+          print('target %s, now %s, %.1f minutes to wait'
+                % (target.isoformat(), now.isoformat(), remaining / 60.0))
+          if remaining > 5 * 3600:
+              sys.exit('refusing to hold a runner for more than 5 hours; dispatch closer to the time')
+          while True:
+              remaining = (target - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+              if remaining <= 0:
+                  print('published window reached at %s' % datetime.datetime.now(datetime.timezone.utc).isoformat())
+                  break
+              time.sleep(min(60, remaining))
+          PY
+
+      - name: Promote the nightly channel to the release
+        run: |
+          set -o pipefail
+          exec > >(tee "$RUNNER_TEMP/publish.log") 2>&1
+          python3 - <<'PY'
+          import hashlib, json, os, shutil, subprocess, sys, urllib.parse, urllib.request
+
+          repo = os.environ['GH_REPO']
+          version = os.environ['VERSION']
+          tag = 'v' + version
+          staging = 'out'
+
+          def api(*args):
+              return subprocess.run(['gh', 'api'] + list(args), capture_output=True, text=True)
+
+          def ok(*args):
+              r = api(*args)
+              if r.returncode != 0:
+                  sys.exit('gh api %s failed: %s' % (' '.join(args), r.stderr.strip()[:600]))
+              return r.stdout
+
+          # The channel this release is promoted from.
+          release = json.loads(ok('repos/%s/releases/tags/nightly' % repo))
+          print('source release %s (%d assets)' % (release['id'], len(release['assets'])))
+          if not release['assets']:
+              sys.exit('the nightly channel is empty; run Android CI first')
+
+          os.makedirs(staging, exist_ok=True)
+          subprocess.check_call(['gh', 'release', 'download', 'nightly', '--dir', staging, '--clobber'])
+
+          # Fixed nightly names -> the names a release is expected to have. The checksum file has to be rebuilt
+          # because it contains the file names.
+          rename = {
+              'Orbit.Launcher-nightly-arm64.apk': 'OrbitLauncher-%s-arm64-v8a.apk' % version,
+              'Orbit.Launcher-nightly-arm32.apk': 'OrbitLauncher-%s-armeabi-v7a.apk' % version,
+          }
+          final = {}
+          for src, dst in rename.items():
+              src_path = os.path.join(staging, src)
+              if not os.path.exists(src_path):
+                  sys.exit('expected %s in the nightly channel' % src)
+              dst_path = os.path.join(staging, dst)
+              shutil.move(src_path, dst_path)
+              final[dst] = dst_path
+              print('renamed %s -> %s (%d bytes)' % (src, dst, os.path.getsize(dst_path)))
+          for leftover in ('SHA256SUMS.txt',):
+              p = os.path.join(staging, leftover)
+              if os.path.exists(p):
+                  os.remove(p)
+
+          with open(os.path.join(staging, 'SHA256SUMS.txt'), 'w') as fh:
+              for name in sorted(final):
+                  digest = hashlib.sha256(open(final[name], 'rb').read()).hexdigest()
+                  fh.write('%s  %s\n' % (digest, name))
+          final['SHA256SUMS.txt'] = os.path.join(staging, 'SHA256SUMS.txt')
+          print(open(final['SHA256SUMS.txt']).read())
+
+          # Replace the assets in place. Names differ from the nightly ones, so every old asset is removed
+          # explicitly: leaving them would give the release two copies of the same binary under different names.
+          current = json.loads(ok('repos/%s/releases/%d' % (repo, release['id'])))
+          upload_url = current['upload_url'].split('{')[0]
+          for asset in current['assets']:
+              ok('--method', 'DELETE', 'repos/%s/releases/assets/%d' % (repo, asset['id']))
+              print('removed', asset['name'])
+          for name in sorted(final):
+              ok('--method', 'POST', '-H', 'Content-Type: application/octet-stream',
+                 '--input', final[name], '%s?name=%s' % (upload_url, urllib.parse.quote(name)))
+              print('uploaded', name)
+
+          body_path = '.github/release-notes/%s.md' % tag
+          if os.path.exists(body_path):
+              body = open(body_path, encoding='utf-8').read().strip()
+          else:
+              body = 'Orbit Launcher %s' % version
+          body += (
+              '\n\n---\n\n'
+              '**Signing note.** This build is signed with the launcher test key rather than the production '
+              'keystore, which is not configured for CI. It installs and runs normally, but Android will refuse '
+              'to install it over an existing production-signed copy of `com.gurkha.launcher`: uninstall the old '
+              'version first. Any later build signed with a different key will require the same.\n'
+          )
+
+          # draft=false plus prerelease=false makes this the main release; the tag already exists.
+          ok('--method', 'PATCH', 'repos/%s/releases/%d' % (repo, release['id']),
+             '-f', 'tag_name=' + tag,
+             '-f', 'name=Orbit Launcher %s' % version,
+             '-F', 'draft=false',
+             '-F', 'prerelease=false',
+             '-f', 'body=' + body)
+
+          after = json.loads(ok('repos/%s/releases/%d' % (repo, release['id'])))
+          print('release is now tag=%s draft=%s prerelease=%s'
+                % (after['tag_name'], after['draft'], after['prerelease']))
+          for asset in after['assets']:
+              print('::notice title=%s::%s bytes  %s'
+                    % (asset['name'], asset['size'], asset['browser_download_url']))
+
+          # Bring the rolling channel back so later pushes have somewhere to publish. It is recreated empty and
+          # the next Android CI run fills it.
+          missing = subprocess.run(['gh', 'api', 'repos/%s/releases/tags/nightly' % repo],
+                                   capture_output=True, text=True)
+          if missing.returncode != 0:
+              ok('--method', 'POST', 'repos/%s/releases' % repo,
+                 '-f', 'tag_name=nightly',
+                 '-f', 'name=Orbit Launcher - Nightly test builds',
+                 '-F', 'prerelease=true', '-F', 'draft=false',
+                 '-f', 'body=Rolling test builds from the latest CI run. Fill me by pushing to the branch.')
+              print('recreated the nightly channel for future builds')
+          PY
+
+      - name: Verify the links work without authentication
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys, urllib.request
+
+          repo = os.environ['GH_REPO']
+          version = os.environ['VERSION']
+          release = json.loads(subprocess.check_output(
+              ['gh', 'api', 'repos/%s/releases/tags/v%s' % (repo, version)], text=True))
+          failures = []
+          for asset in release['assets']:
+              url = asset['browser_download_url']
+              # Anonymous request: no token, no cookies. This is what a player's browser does.
+              request = urllib.request.Request(url, method='GET')
+              request.add_header('User-Agent', 'orbit-release-check')
+              try:
+                  with urllib.request.urlopen(request, timeout=120) as response:
+                      head = response.read(2048)
+                      print('%s -> HTTP %s, first bytes %r' % (asset['name'], response.status, head[:4]))
+                      if not head:
+                          failures.append('%s returned no data' % asset['name'])
+              except Exception as error:  # noqa: BLE001 - report, do not mask
+                  failures.append('%s: %s' % (asset['name'], error))
+          if failures:
+              sys.exit('unverified: ' + '; '.join(failures))
+          print('all assets downloadable anonymously')
+          PY
