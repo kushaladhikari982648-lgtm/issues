@@ -68,8 +68,24 @@ sleep because `Thread.sleep` can overshoot a timer tick. Only a sub-millisecond 
 previous version ended every frame with a fixed ~2 ms of `Thread.yield()`, which costs about a tenth of a core at
 60 FPS — taken from the game thread and the audio thread for no scheduling benefit.
 
+## The first real device log changed the diagnosis
+
+A 32-bit report (Redmi Note 5 Pro, armeabi-v7a, Internal-21, 800 MB) **reached the title-screen code path**:
+`Environment: PROD`, `Setting user`, then the authlib 401 that every offline account produces. So on that device
+1.21.11 Fabric does bootstrap. The report to investigate is not "stuck at vanilla bootstrap".
+
+What that log did show, and what is now fixed:
+
+* **The heap was bounded by RAM but not by address space** (`93c2520`). `-Xmx800M` against a 967 MB largest free
+  block leaves ~167 MB for metaspace (the game plus 135 mods), the code cache, thread stacks, LWJGL and driver
+  buffers. `getMaxContinuousAddressSpaceSize()` measured this and only logged it. It is now enforced for 32-bit
+  processes, without the blocking dialog an earlier revision was removed for.
+* **Sodium was loadable on armeabi-v7a**, with `exordium`, `vmp` and 135 mods, at 2160x1080 (the full 6-inch
+  screen at 1080-class pixels, not a scaled-down buffer). `dynamic_fps`, `exordium` and `vmp` all cut frame rate
+  under load, which reads as "the game stops".
+
 ## What these changes do not establish
 
-Nothing here is a device test. The Fabric cache repair addresses a freeze that is widely reported with that cause,
-but it is not proven to be the cause of the specific 1.21.11 report on the reporter's device. If the stall
-persists, the dump above now says which thread is stuck, which is what the next fix needs.
+Nothing here is a device test. The Fabric cache repair addresses a widely reported freeze, but the report that
+reached this repository had already booted, so it was not that freeze. If a stall still happens, the dump above
+says which thread is stuck, which is what the next fix needs.
