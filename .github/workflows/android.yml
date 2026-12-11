@@ -354,8 +354,12 @@ jobs:
           python3 - <<'PY'
           import glob, os, shutil, sys
           version = os.environ['VERSION']
-          wanted = {'arm64': 'Orbit Launcher %s.apk' % version,
-                    'arm': 'Orbit Launcher %s (32-bit).apk' % version}
+          # Dots, not spaces: a GitHub asset name with spaces is stored as given, and the names already on the
+          # draft (and the ones players share) use dots. The mismatch was the silent failure - a space-named
+          # upload never collided with "Orbit.Launcher.1.0.4.apk", so the old asset was never deleted and the
+          # step reported success while the draft still served the previous build's binary.
+          wanted = {'arm64': 'Orbit.Launcher.%s.apk' % version,
+                    'arm': 'Orbit.Launcher.%s.32-bit.apk' % version}
           os.makedirs('out', exist_ok=True)
           for arch, name in wanted.items():
               apks = glob.glob('apks/OrbitLauncher-direct-%s/*.apk' % arch)
@@ -425,8 +429,21 @@ jobs:
           rel = json.load(open('after.json'))
           if not rel['draft']:
               raise SystemExit('the release is no longer a draft; refusing to continue')
-          if len(rel['assets']) < 2:
-              raise SystemExit('only %d assets uploaded: %s' % (len(rel['assets']), [a['name'] for a in rel['assets']]))
+          # Compare bytes, not the number of assets. The count check this replaces passed on a draft that still
+          # served the previous build: two old APKs plus a fresh checksum is three assets, so every run looked
+          # uploaded. The sizes of the files staged by this run are the only proof that this build is on it.
+          staged = {name: os.path.getsize(os.path.join('out', name))
+                    for name in os.listdir('out') if name.endswith('.apk')}
+          shipped = {a['name']: a['size'] for a in rel['assets']}
+          missing = sorted(set(staged) - set(shipped))
+          if missing:
+              raise SystemExit('these APKs are not on the draft: %s (it has %s)'
+                               % (missing, sorted(shipped)))
+          stale = sorted(n for n in staged if shipped[n] != staged[n])
+          if stale:
+              raise SystemExit('the draft serves a different binary than this run built: %s'
+                               % [(n, 'built %d B' % staged[n], 'on draft %d B' % shipped[n])
+                                  for n in stale])
           # Drop the marker so a later push does not overwrite these files.
           repo = os.environ['GH_REPO']
           body = (rel.get('body') or '').replace('<!-- upload-pending -->', '').rstrip() + '\n'
