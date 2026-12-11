@@ -34,6 +34,7 @@ import net.kdt.pojavlaunch.Logger
 import net.kdt.pojavlaunch.Tools
 import net.kdt.pojavlaunch.authenticator.microsoft.PresentedException
 import net.kdt.pojavlaunch.lifecycle.ContextAwareDoneListener
+import net.kdt.pojavlaunch.prefs.HeapAllocationPolicy
 import net.kdt.pojavlaunch.multirt.RuntimeSelection
 import net.kdt.pojavlaunch.multirt.MultiRTUtils
 import net.kdt.pojavlaunch.plugins.FFmpegPlugin
@@ -426,11 +427,20 @@ class LaunchGame {
             Logging.i("MemStat", "Free RAM: $freeDeviceMemory")
 
             if (!Architecture.is64BitProcess()) {
-                // The 32-bit address space check is bypassed: it held the launch with a "will cause a
-                // crash" warning based on an estimate of the free address space in this process. The
-                // estimate is only written to the game log, to help reading crash reports.
+                // A 32-bit process has 4 GB of address space and the heap is only one user of it. The largest
+                // free block is what a heap this size actually has to fit in, so it bounds the allocation
+                // instead of only being reported: a heap that fills the block leaves nothing for metaspace,
+                // the code cache, thread stacks and native buffers, and the JVM dies while the game initialises.
+                val largestBlock = Tools.getMaxContinuousAddressSpaceSize()
+                val safeAllocation = HeapAllocationPolicy.addressSpaceFitMb(
+                        allocation, largestBlock, false)
                 Logger.appendToLog("Info: 32-bit device, largest free address space block: " +
-                        "${Tools.getMaxContinuousAddressSpaceSize()} MB (RAM allocation: $allocation MB)")
+                        "$largestBlock MB, RAM allocation: $allocation MB" +
+                        (if (safeAllocation != allocation)
+                            "; using $safeAllocation MB so the heap fits the block" else ""))
+                if (safeAllocation < allocation) {
+                    AllSettings.ramAllocation.value.put(safeAllocation).save()
+                }
             }
 
             if (allocation > freeDeviceMemory) {

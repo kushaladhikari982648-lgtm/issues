@@ -42,6 +42,24 @@ public final class HeapAllocationPolicyTest {
         check(HeapAllocationPolicy.reducedAllocationMb(4096, 3000) == 2250, "leaves a quarter of free RAM");
         check(HeapAllocationPolicy.reducedAllocationMb(1024, 20000) == 0, "nothing to change");
 
+        // A 32-bit process: the heap is not the only user of its address space. The block sizes below come from
+        // a real report - Redmi Note 5 Pro, armeabi-v7a, 967 MB largest free block, "800 MB allocation" - where
+        // the game started and then never got past initialisation.
+        check(HeapAllocationPolicy.addressSpaceSafeMb(967) == 647, "967 MB block leaves the 320 MB of headroom");
+        check(HeapAllocationPolicy.addressSpaceFitMb(800, 967, false) == 647,
+                "800 MB on a 967 MB block is reduced, not launched into a JVM that cannot fit");
+        check(HeapAllocationPolicy.addressSpaceFitMb(647, 967, false) == 647, "a heap that fits is kept");
+        check(HeapAllocationPolicy.addressSpaceFitMb(512, 967, false) == 512, "a small heap is untouched");
+        // 64-bit processes are bounded by RAM, not by this rule.
+        check(HeapAllocationPolicy.addressSpaceFitMb(800, 967, true) == 800, "64-bit keeps its value");
+        // An unknown block (-1, what the launcher reports when it cannot read /proc/self/maps) changes nothing.
+        check(HeapAllocationPolicy.addressSpaceSafeMb(-1) == 0, "unknown block has no opinion");
+        check(HeapAllocationPolicy.addressSpaceFitMb(800, -1, false) == 800, "unknown block keeps the value");
+        check(HeapAllocationPolicy.addressSpaceFitMb(800, 0, false) == 800, "zero block keeps the value");
+        // A block smaller than the headroom must not produce a negative or zero heap.
+        check(HeapAllocationPolicy.addressSpaceFitMb(800, 200, false) == HeapAllocationPolicy.MIN_MB,
+                "a tiny block still leaves a usable heap");
+
         if (failures != 0) {
             System.out.println(failures + " FAILED");
             System.exit(1);

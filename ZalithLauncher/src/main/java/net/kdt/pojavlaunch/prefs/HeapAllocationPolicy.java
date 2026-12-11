@@ -59,6 +59,50 @@ public final class HeapAllocationPolicy {
     }
 
     /**
+     * The most a 32-bit process leaves the JVM for everything that is not the heap: metaspace (every loaded
+     * class of the game and of each mod), the JIT code cache, thread stacks, the Windows/Android UI, LWJGL and
+     * GPU-driver buffers, and the copy-on-write pages of the APK's own libraries.
+     *
+     * <p>A 32-bit process has 3 GB of address space at most, and on Android the largest free *block* is usually
+     * far smaller than the free total because of the fragmentation the loaded libraries and the JVM itself
+     * create. Committing a heap close to that block leaves too little of the 4 GB window for the non-heap
+     * allocations, and the JVM dies while the game is still initialising - the "it launches and then never gets
+     * anywhere" report on 32-bit devices with a modern mod set.
+     */
+    public static final int MIN_32_BIT_HEADROOM_MB = 320;
+
+    /**
+     * The largest heap worth offering a 32-bit process whose biggest free address-space block is
+     * {@code largestFreeBlockMb}. Returns 0 when the block is unknown (-1) or too small to judge, so callers
+     * keep whatever bound they already had.
+     *
+     * @param largestFreeBlockMb the biggest contiguous free block in the process, or -1 when unknown
+     */
+    public static int addressSpaceSafeMb(int largestFreeBlockMb) {
+        if (largestFreeBlockMb <= 0) return 0;
+        int safe = largestFreeBlockMb - MIN_32_BIT_HEADROOM_MB;
+        if (safe < MIN_MB) return MIN_MB;
+        return safe;
+    }
+
+    /**
+     * The allocation to use for a 32-bit process: the player's value, reduced to {@link #addressSpaceSafeMb}
+     * when the address space cannot hold it. Returns the value unchanged when no reduction is needed or the
+     * block is unknown, so 64-bit processes and the existing table are untouched.
+     *
+     * @param allocationMb       the heap the player asked for
+     * @param largestFreeBlockMb the biggest contiguous free block in the process, or -1 when unknown
+     * @param is64Bit            whether this is a 64-bit process
+     */
+    public static int addressSpaceFitMb(int allocationMb, int largestFreeBlockMb, boolean is64Bit) {
+        if (is64Bit) return allocationMb;
+        int safe = addressSpaceSafeMb(largestFreeBlockMb);
+        if (safe == 0) return allocationMb;
+        if (allocationMb <= safe) return allocationMb;
+        return Math.max(MIN_MB, safe);
+    }
+
+    /**
      * Whether the requested allocation leaves enough RAM for Android, the GPU driver and the launcher's own
      * native memory. Checked against the device's *free* memory so a busy phone is not told it is fine.
      *
