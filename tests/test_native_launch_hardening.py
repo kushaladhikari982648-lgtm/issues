@@ -43,6 +43,24 @@ class NativeLaunchHardeningTests(unittest.TestCase):
             subprocess.run([exe],check=True,timeout=10)
 
     @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+    def test_buffer_queue_swap_interval_accepts_a_newer_android_window(self):
+        """The swap-interval poke must not compare ANativeWindow::common.version for equality.
+
+        That field is the platform's sizeof(ANativeWindow) and grows with each Android release, so an
+        equality check rejected every real window and silently left drivers that clamp
+        eglSwapInterval(0) vsync-locked (the 'FPS capped on some devices' case).
+        """
+        with tempfile.TemporaryDirectory() as out:
+            exe = str(Path(out)/'swap-interval-probe')
+            subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-function',
+                '-I'+str(ROOT/'tests/native/stubs'),'-I'+str(JNI),
+                str(ROOT/'tests/native/swap_interval_probe.c'),'-o',exe],check=True)
+            subprocess.run([exe],check=True,timeout=10)
+        source = (JNI/'ctxbridges/swap_interval_no_egl.c').read_text()
+        self.assertNotIn('common.version != sizeof(struct ANativeWindow_real)', source)
+        self.assertIn('offsetof(struct ANativeWindow_real, setSwapInterval)', source)
+
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
     def test_log_descriptor_survives_its_file_being_unlinked(self):
         """A log file removed underneath the process must be reopened: otherwise the session's log is lost."""
         with tempfile.TemporaryDirectory() as out:

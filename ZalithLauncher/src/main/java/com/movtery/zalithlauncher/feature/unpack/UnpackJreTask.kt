@@ -35,6 +35,13 @@ class UnpackJreTask(val context: Context, val jre: Jre) : AbstractUnpackTask() {
         if (isCheckFailed) return false
 
         runCatching {
+            // Java 8 ships its classes packed; if a previous install was interrupted between extracting the
+            // .pack files and unpacking them (or an older build ignored unpack200's exit code), the runtime
+            // has the right version marker and ABI but cannot start a game. Repair it regardless of markers.
+            if (MultiRTUtils.hasUnpackedPacks(jre.jreName)) {
+                Logging.w("CheckInternalRuntime", "${jre.jreName} has packed classes that were never unpacked; repairing it")
+                return true
+            }
             // A single-ABI APK can replace a universal APK (or vice versa) without changing the
             // bundled runtime version. Repair its ABI as well, not just the version marker.
             val installed = MultiRTUtils.forceReread(jre.jreName)

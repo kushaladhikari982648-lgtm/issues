@@ -419,10 +419,28 @@ public class MinecraftGLSurface extends View implements GrabListener {
 
 
 
-    /** Called when the size need to be set at any point during the surface lifecycle **/
+    /**
+     * The resolution scale of this launch, read from the saved setting.
+     *
+     * <p>{@link AllStaticSettings#scaleFactor} is a snapshot taken when that class is first touched, which
+     * happens on the settings screen (it reads the notch size) - before the user moves the resolution
+     * slider. Using the snapshot here sized the game's buffer with the old ratio while
+     * {@code glfwstub.windowWidth/Height} were launched with the new one, so the game rendered at one size
+     * into a buffer of another: a scaled composite every frame instead of the requested reduction. Reading
+     * the setting also keeps the touch-to-cursor mapping (which uses the static) in sync for this launch.
+     */
+    private float resolutionScaleFactor() {
+        float scale = AllSettings.getResolutionRatio().getValue() / 100f;
+        if (!(scale > 0f)) scale = 1f; // a damaged preference must not collapse the window to 0 px
+        AllStaticSettings.scaleFactor = scale;
+        return scale;
+    }
+
+    /** Called when the size need to be set at any point during the surface lifecycle. */
     public void refreshSize() {
-        int newWidth = Tools.getDisplayFriendlyRes(Tools.currentDisplayMetrics.widthPixels, AllStaticSettings.scaleFactor);
-        int newHeight = Tools.getDisplayFriendlyRes(Tools.currentDisplayMetrics.heightPixels, AllStaticSettings.scaleFactor);
+        float scale = resolutionScaleFactor();
+        int newWidth = Tools.getDisplayFriendlyRes(Tools.currentDisplayMetrics.widthPixels, scale);
+        int newHeight = Tools.getDisplayFriendlyRes(Tools.currentDisplayMetrics.heightPixels, scale);
         if (newHeight < 1 || newWidth < 1) {
             Logging.e("MGLSurface", String.format(Locale.getDefault(), "Impossible resolution : %dx%d", newWidth, newHeight));
             return;

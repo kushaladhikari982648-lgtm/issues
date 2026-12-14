@@ -225,6 +225,9 @@ class VideoSettingsFragment : AbstractSettingsFragment(R.layout.settings_fragmen
             "%"
         ).setOnSeekBarProgressChangeListener { progress ->
             changeResolutionRatioPreview(progress)
+            // Touch coordinates and the in-game resolution slider both read the static copy; keep it in
+            // step with the saved setting so a launch in this session uses the ratio the user just chose.
+            AllStaticSettings.scaleFactor = progress / 100f
         }
 
         SwitchSettingsWrapper(
@@ -334,9 +337,10 @@ class VideoSettingsFragment : AbstractSettingsFragment(R.layout.settings_fragmen
     }
 
     private fun computeVisibility() {
-        binding.apply {
-            binding.forceVsyncLayout.visibility = if (AllSettings.alternateSurface.getValue()) View.VISIBLE else View.GONE
-        }
+        // Force V-Sync is applied to every launch (JREUtils writes FORCE_VSYNC from this setting whatever the
+        // surface type is). Hiding the row whenever "Use SurfaceView" was off left the switch enabled but
+        // unreachable, with the frame rate pinned to the panel's V-Sync rate and no way to turn it off.
+        binding.forceVsyncLayout.visibility = View.VISIBLE
     }
 
     override fun slideIn(animPlayer: AnimPlayer) {

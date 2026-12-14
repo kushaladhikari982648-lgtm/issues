@@ -2,6 +2,7 @@ package com.movtery.zalithlauncher.ui.subassembly.view
 
 import android.app.Activity
 import android.view.View
+import android.widget.RelativeLayout
 import android.widget.TextView
 import com.getkeepsafe.taptargetview.TapTargetView
 import com.movtery.zalithlauncher.R
@@ -49,6 +50,10 @@ class GameMenuViewWrapper(
             setEnableEdgeAdsorption(false)
             addViewLifecycle(object : IFxViewLifecycle {
                 override fun initView(holder: FxViewHolder) {
+                    // A new overlay view starts with the layout's "FPS: 0" text. The value cache has to start
+                    // empty with it, or a frame rate that did not change since the last view keeps the label
+                    // on "FPS: 0" for the whole session (the update is skipped as "unchanged").
+                    lastFpsText = null
                     holder.view.alpha = AllSettings.gameMenuAlpha.getValue().toFloat() / 100f
                     holder.view.elevation = 16f
                     holder.view.translationZ = 16f
@@ -65,6 +70,12 @@ class GameMenuViewWrapper(
     }
 
     private fun startNewbieGuide(mainView: View) {
+        // thinkForVisibility() can be reached from a background caller (a service or a settings callback);
+        // TapTargetView must be shown from the UI thread.
+        activity.runOnUiThread { showNewbieGuide(mainView) }
+    }
+
+    private fun showNewbieGuide(mainView: View) {
         if (NewbieGuideUtils.showOnlyOne(TAG)) return
         TapTargetView.showFor(
             activity,
@@ -149,6 +160,19 @@ class GameMenuViewWrapper(
         if (showInfo) {
             memoryText.visibility = if (showMemory) View.VISIBLE else View.GONE
             fpsText.visibility = if (showFPS) View.VISIBLE else View.GONE
+            // The label is hidden now; when it comes back it must be filled even if the frame rate is the
+            // same number as before it was hidden.
+            if (!showFPS) lastFpsText = null
+
+            // The memory label sits after the FPS label in the layout. When FPS is hidden, keep anchoring it
+            // to the menu button: RelativeLayout still reserves the (zero-width) FPS label's margins, which
+            // pushes the memory text away from the button instead of next to it.
+            (memoryText.layoutParams as? RelativeLayout.LayoutParams)?.let { params ->
+                params.removeRule(RelativeLayout.END_OF)
+                params.addRule(RelativeLayout.END_OF,
+                    if (showFPS) R.id.fps_text else R.id.settings_button)
+                memoryText.layoutParams = params
+            }
 
             if (showMemory || showFPS) {
                 val refreshIntervalMs = Math.max(500L, AllSettings.gameMenuInfoRefreshRate.getValue().toLong())

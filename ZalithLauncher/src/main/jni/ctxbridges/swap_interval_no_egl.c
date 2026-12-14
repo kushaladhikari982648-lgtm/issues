@@ -2,6 +2,7 @@
 // Created by maks on 08.11.2023.
 //
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -221,18 +222,35 @@ struct ANativeWindow_real
 };
 // endregion
 
+/*
+ * The fields read below are only the prefix of the platform's ANativeWindow that has existed since
+ * API 14. Its `common.version` is the platform's sizeof(ANativeWindow), which grows with every
+ * Android release (buffer transforms, data spaces, HDR metadata, ...), so it can never be compared
+ * for equality against this local copy: that check rejected every window on Android 10+ and the
+ * swap-interval poke silently did nothing, leaving drivers that clamp eglSwapInterval(0) vsync-locked.
+ * Accept any version large enough to contain the members used here, and nothing older.
+ */
+static int window_prefix_is_usable(const struct ANativeWindow_real* window) {
+    size_t needed = offsetof(struct ANativeWindow_real, setSwapInterval) + sizeof(window->setSwapInterval);
+    return (size_t) window->common.version >= needed;
+}
+
 /* The raw poke, without any feature gate: the launcher's FORCE_VSYNC policy
  * applies to every backend, not only the zink vsync option. */
 void setNativeWindowSwapIntervalForced(struct ANativeWindow* nativeWindow, int swapInterval) {
+    if(nativeWindow == NULL) return;
     struct ANativeWindow_real* nativeWindowReal = (struct ANativeWindow_real*) nativeWindow;
     if(nativeWindowReal->common.magic != ANDROID_NATIVE_WINDOW_MAGIC) {
         __android_log_print(ANDROID_LOG_WARN, "SwapIntervalNoEGL", "ANativeWindow magic does not match. Expected %i, got %i",
                             ANDROID_NATIVE_WINDOW_MAGIC, nativeWindowReal->common.magic);
         return;
     }
-    if(nativeWindowReal->common.version != sizeof(struct ANativeWindow_real)) {
-        __android_log_print(ANDROID_LOG_WARN, "SwapIntervalNoEGL", "ANativeWindow version does not match. Expected %i, got %i",
-                            sizeof(struct ANativeWindow_real), nativeWindowReal->common.version);
+    if(!window_prefix_is_usable(nativeWindowReal)) {
+        __android_log_print(ANDROID_LOG_WARN, "SwapIntervalNoEGL",
+                            "ANativeWindow version is too old for setSwapInterval. Need at least %u, got %i",
+                            (unsigned) (offsetof(struct ANativeWindow_real, setSwapInterval)
+                                    + sizeof(nativeWindowReal->setSwapInterval)),
+                            nativeWindowReal->common.version);
         return;
     }
     int error;

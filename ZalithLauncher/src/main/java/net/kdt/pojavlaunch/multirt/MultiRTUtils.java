@@ -179,7 +179,16 @@ public class MultiRTUtils {
             String osArch = Tools.extractUntilCharacter(content, OS_ARCH_STR, '"');
             if(javaVersion != null && osArch != null) {
                 int javaVersionInt = RuntimeSelection.majorVersion(javaVersion);
-                returnRuntime = new Runtime(name, javaVersion, osArch, javaVersionInt);
+                File home = new File(RUNTIME_FOLDER, name);
+                // A packed runtime (Java 8) whose archives were never unpacked cannot start a game. Report it
+                // as unusable instead of offering it for selection: the splash screen re-unpacks it because the
+                // version marker was never written (see unpack200 and UnpackJreTask.isNeedUnpack).
+                if (javaVersionInt == 8 && hasUnpackedArchives(home)) {
+                    Logging.w("MULTIRT", "Runtime '" + name + "' is missing its unpacked Java archives; it will be repaired on the next launcher start");
+                    returnRuntime = new Runtime(name);
+                } else {
+                    returnRuntime = new Runtime(name, javaVersion, osArch, javaVersionInt);
+                }
             }else{
                 returnRuntime =  new Runtime(name);
             }
@@ -191,26 +200,106 @@ public class MultiRTUtils {
     }
 
     /**
-     * Unpacks all .pack files into .jar Serves only for java 8, as java 9 brought project jigsaw
+     * Unpacks all .pack files into .jar. Serves only Java 8, as Java 9 brought project jigsaw.
+     *
+     * <p>Java 8 is the only bundled runtime whose classes are shipped packed, so a failed
+     * {@code unpack200} leaves a runtime that looks installed (a {@code release} file, the right ABI) but
+     * cannot start a game: {@code rt.jar} is missing and the JVM dies with "Could not find or load main
+     * class". The old code ignored the exit code, so that state was permanent - the version marker was
+     * written anyway and the splash screen never retried. Every failure is now thrown, which keeps the
+     * marker unwritten (see UnpackJreTask) so the next launcher start unpacks the runtime again, and the
+     * captured output says why it failed.
+     *
      * @param nativeLibraryDir The native lib path, required to execute the unpack200 binary
      * @param runtimePath The path to the runtime to walk into
      */
-    private static void unpack200(String nativeLibraryDir, String runtimePath) {
+    private static void unpack200(String nativeLibraryDir, String runtimePath) throws IOException {
+        Collection<File> files = listFiles(new File(runtimePath), new String[]{"pack"}, true);
+        if (files.isEmpty()) return; // Java 9+ runtimes have no packed classes
 
-        File basePath = new File(runtimePath);
-        Collection<File> files = listFiles(basePath, new String[]{"pack"}, true);
+        File tool = new File(nativeLibraryDir, "libunpack200.so");
+        if (!tool.isFile()) {
+            throw new IOException("The Java 8 unpacker is missing from this installation (" + tool
+                    + "); reinstall the launcher to repair it.");
+        }
 
-        File workdir = new File(nativeLibraryDir);
-
-        ProcessBuilder processBuilder = new ProcessBuilder().directory(workdir);
-        for(File jarFile : files){
-            try{
-                Process process = processBuilder.command("./libunpack200.so", "-r", jarFile.getAbsolutePath(), jarFile.getAbsolutePath().replace(".pack", "")).start();
-                process.waitFor();
-            }catch (InterruptedException | IOException e) {
-                Logging.e("MULTIRT", "Failed to unpack the runtime !");
+        List<String> failures = new ArrayList<>();
+        for (File pack : files) {
+            String path = pack.getAbsolutePath();
+            File jar = new File(path.substring(0, path.length() - ".pack".length()));
+            // A zero-length or half-written jar from an interrupted run must not be mistaken for success.
+            if (jar.exists() && !jar.delete()) {
+                failures.add(pack.getName() + " (could not delete the previous " + jar.getName() + ")");
+                continue;
+            }
+            int exitCode;
+            String output;
+            Process process = null;
+            try {
+                process = new ProcessBuilder()
+                        .directory(new File(nativeLibraryDir))
+                        .command(tool.getAbsolutePath(), "-r", path, jar.getAbsolutePath())
+                        .redirectErrorStream(true)
+                        .start();
+                // Drain the pipe before waiting: a full stdout buffer would block unpack200 forever.
+                output = readCapped(process.getInputStream(), 2048);
+                exitCode = process.waitFor();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                if (process != null) process.destroy();
+                throw new IOException("Interrupted while unpacking " + pack.getName(), e);
+            } finally {
+                if (process != null) process.destroy();
+            }
+            long length = jar.isFile() ? jar.length() : 0L;
+            if (exitCode != 0 || length <= 0L) {
+                if (jar.isFile()) //noinspection ResultOfMethodCallIgnored
+                    jar.delete();
+                failures.add(pack.getName() + " (exit " + exitCode + ", "
+                        + (output.isEmpty() ? "no output" : output) + ")");
             }
         }
+        if (!failures.isEmpty()) {
+            throw new IOException("Could not unpack the Java 8 runtime, so it would not start: "
+                    + String.join("; ", failures));
+        }
+        Logging.i("MULTIRT", "Unpacked " + files.size() + " Java 8 archive(s) for " + runtimePath);
+    }
+
+    /** Reads a stream to its end as UTF-8, keeping at most {@code maxChars} characters. Never blocks on EOF. */
+    private static String readCapped(java.io.InputStream stream, int maxChars) throws IOException {
+        StringBuilder out = new StringBuilder();
+        try (java.io.Reader reader = new java.io.InputStreamReader(stream, "UTF-8")) {
+            char[] buffer = new char[1024];
+            int count;
+            while ((count = reader.read(buffer)) != -1) {
+                if (out.length() < maxChars) out.append(buffer, 0, Math.min(count, maxChars - out.length()));
+            }
+        }
+        return out.toString().replace('\n', ' ').trim();
+    }
+
+    /**
+     * Whether the named runtime still holds packed classes that were never unpacked. Java 8 is the only
+     * runtime that ships them, so this is false for every other version; it is the marker-independent
+     * signal the splash screen uses to repair a Java 8 runtime left broken by an interrupted install.
+     */
+    public static boolean hasUnpackedPacks(String name) {
+        return hasUnpackedArchives(new File(RUNTIME_FOLDER, name));
+    }
+
+    /**
+     * Whether the runtime directory holds {@code .pack} archives whose {@code .jar} was never produced.
+     * Only Java 8 runtimes are packed, and an unpacked one is what a launch needs.
+     */
+    private static boolean hasUnpackedArchives(File runtimeHome) {
+        Collection<File> packs = listFiles(runtimeHome, new String[]{"pack"}, true);
+        for (File pack : packs) {
+            String path = pack.getAbsolutePath();
+            File jar = new File(path.substring(0, path.length() - ".pack".length()));
+            if (!jar.isFile() || jar.length() <= 0L) return true;
+        }
+        return false;
     }
 
     @SuppressWarnings("SameParameterValue")
