@@ -739,10 +739,14 @@ jobs:
 
           # The check that would have caught the stale-upload bug: compare bytes, per asset name.
           #
-          # Retried, because the asset list behind the API lags a finished upload by a few seconds. The
-          # 11 December run read it immediately, saw the previous sizes and reported "release is not serving
-          # this build" even though the release was correct by the time anyone looked at it. A stale report is
-          # as bad as no check: it turns a good release into a red run.
+          # `gh release view --json id` returns the release's global node id ("RE_kw..."), not the numeric
+          # database id, so the 'repos/%s/releases/%d' formatting below raised TypeError on every run: the
+          # upload and the notes edit had already happened, then the step died before it could verify
+          # anything, which is why 1.0.4 was published correctly twice and reported a red run both times.
+          # databaseId is the number the REST API path needs.
+          #
+          # Retried as well, because the asset list behind the API can lag a finished upload by a few
+          # seconds; a check that reads it too early turns a good release into a failing run.
           staged = {r['file']: r['bytes'] for r in records}
           staged['SHA256SUMS.txt'] = (out / 'SHA256SUMS.txt').stat().st_size
           staged['BUILD_INFO.json'] = (out / 'BUILD_INFO.json').stat().st_size
@@ -750,10 +754,12 @@ jobs:
           bad = dict(staged)
           for attempt in range(1, 9):
               rel = json.loads(subprocess.check_output(
-                  ['gh', 'release', 'view', tag, '--json', 'id,tagName,isDraft,isPrerelease,assets'], text=True))
+                  ['gh', 'release', 'view', tag, '--json', 'databaseId,tagName,isDraft,isPrerelease,assets'],
+                  text=True))
               shipped = {a['name']: a['size'] for a in json.loads(
-                  subprocess.check_output(['gh', 'api', 'repos/%s/releases/%d' % (os.environ['GH_REPO'], rel['id'])],
-                                          text=True))['assets']}
+                  subprocess.check_output(
+                      ['gh', 'api', 'repos/%s/releases/%d' % (os.environ['GH_REPO'], rel['databaseId'])],
+                      text=True))['assets']}
               bad = {n: (staged[n], shipped.get(n)) for n in staged if shipped.get(n) != staged[n]}
               if not bad:
                   break
@@ -764,7 +770,7 @@ jobs:
 
           for name in sorted(shipped):
               url = [a['browser_download_url'] for a in json.loads(subprocess.check_output(
-                  ['gh', 'api', 'repos/%s/releases/%d' % (os.environ['GH_REPO'], rel['id'])], text=True))['assets']
+                  ['gh', 'api', 'repos/%s/releases/%d' % (os.environ['GH_REPO'], rel['databaseId'])], text=True))['assets']
                   if a['name'] == name][0]
               print('::notice title=%s::%d bytes  %s' % (name, shipped[name], url))
           print('published %s: draft=%s prerelease=%s' % (tag, rel['isDraft'], rel['isPrerelease']))
